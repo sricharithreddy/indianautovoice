@@ -154,6 +154,8 @@ button.stop{background:#b3261e}
 <label>Customer name</label><input id="name" value="Ravi">
 <label>Car they enquired about</label><input id="model" value="Creta">
 <label>Dealership</label><input id="dealer" value="Sri Hyundai">
+<label>Where they enquired</label><select id="src"><option value="website">Website</option><option value="walk-in">Showroom walk-in</option><option value="Instagram">Instagram</option><option value="phone">Phone call</option><option value="">Not known</option></select>
+<label>Car they drive now (optional)</label><input id="cur" value="MG Comet">
 <label>Language</label>
 <select id="lang"><option value="hi-IN">Hindi / Hinglish</option><option value="en-IN">English</option>
 <option value="te-IN">Telugu</option><option value="ta-IN">Tamil</option><option value="kn-IN">Kannada</option></select>
@@ -204,7 +206,7 @@ function clearPlayback(){sources.forEach(s=>{try{s.stop()}catch(e){}});sources=[
 async function start(){
   ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
   stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
-  const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value,voice:$("voice").value,sound:$("sound").value,rate:$("rate").value,pace:$("pace").value,vary:$("vary").value,fillers:$("fillers").value,emotion:$("emotion").value,wait:$("wait").value,isolate:$("isolate").value});usePhone=$("sound").value!=="clear";outRate=+$("rate").value;
+  const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value,src:$("src").value,cur:$("cur").value,voice:$("voice").value,sound:$("sound").value,rate:$("rate").value,pace:$("pace").value,vary:$("vary").value,fillers:$("fillers").value,emotion:$("emotion").value,wait:$("wait").value,isolate:$("isolate").value});usePhone=$("sound").value!=="clear";outRate=+$("rate").value;
   ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/web/ws?"+q);
   ws.binaryType="arraybuffer";
   ws.onmessage=e=>{if(typeof e.data==="string"){const m=JSON.parse(e.data);if(m.event==="clear")clearPlayback();else if(m.event==="log"&&m.who==="levels"){const L=JSON.parse(m.text);$("levels").textContent=L.voice_db===null?"background filter: learning your voice... (background "+L.background_db+" dB)":"your voice "+L.voice_db+" dB · background "+L.background_db+" dB · cut below "+L.threshold_db+" dB · "+(L.active?"filtering, "+L.muted_pct+"% turned down":"not filtering yet (you are not clearly louder)")}else if(m.event==="log")log((m.who==="you"?"YOU HEARD AS: ":m.who==="bot"?"BOT: ":"")+m.text)}else play(new Uint8Array(e.data))};
@@ -242,6 +244,8 @@ async def web_ws(ws: WebSocket):
         dealer=(q.get("dealer") or srv.SETTINGS.default_dealer)[:60],
         model=(q.get("model") or "")[:40] or None,
         language=lang,
+        enquiry_source=(q.get("src") or "")[:30] or None,
+        current_car=(q.get("cur") or "")[:40] or None,
     )
     settings = srv.SETTINGS
     voice = q.get("voice")

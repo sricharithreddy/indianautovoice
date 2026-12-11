@@ -12,6 +12,7 @@ from typing import AsyncIterator, Protocol
 
 from .audio import PrimarySpeakerGate, chunk_pcm, seconds
 from .brain import Brain
+from .script import agent_name, dealer_facts
 from .config import Settings
 from .llm import LLM
 from .outcome import derive_outcome, score, summarize
@@ -57,8 +58,15 @@ class CallSession:
         self.tts = tts
         self.sink = sink
         self.call_sid = call_sid
+        if not lead.dealer_facts:
+            lead.dealer_facts = dealer_facts(lead.dealer)
         self.brain = Brain(
-            lead, llm, gender=settings.agent_gender, max_turns=settings.max_turns, llm_timeout_s=settings.llm_timeout_s
+            lead,
+            llm,
+            gender=settings.agent_gender,
+            max_turns=settings.max_turns,
+            llm_timeout_s=settings.llm_timeout_s,
+            name=agent_name(settings.tts_speaker) if settings.agent_named else None,
         )
         self._events: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
         self._speaking = False

@@ -1,0 +1,13 @@
+{
+  "_note": "Facts the voice bot may state, per dealership name. PLACEHOLDERS: replace with real details from Autoprism before real calls. Never put prices or offers here.",
+  "_default": {
+    "hours": "10 am to 8 pm, all days",
+    "test_drive": "test drive at the showroom; home test drive can be arranged by the executive"
+  },
+  "Sri Hyundai": {
+    "city": "Hyderabad",
+    "address": "PLACEHOLDER - replace with the real showroom address",
+    "hours": "10 am to 8 pm, all days",
+    "test_drive": "test drive at the showroom any day; home test drive can be arranged by the executive"
+  }
+}

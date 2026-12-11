@@ -27,6 +27,17 @@ async def load_lead(settings: Settings, lead_id: str | None) -> Lead:
         lang = d.get("language")
         if lang in SUPPORTED_LANGS:
             lead.language = lang
+        # Optional context that makes the call sound informed. Short strings only; anything odd is ignored.
+        for key in ("variant", "enquiry_source", "enquiry_when", "current_car"):
+            v = d.get(key)
+            if isinstance(v, str) and v.strip():
+                setattr(lead, key, v.strip()[:60])
+        hist = d.get("previous_calls") or d.get("history")
+        if isinstance(hist, list):
+            lead.history = [str(h)[:200] for h in hist if str(h).strip()][-3:]
+        facts = d.get("dealer_facts")
+        if isinstance(facts, dict):
+            lead.dealer_facts = {k: str(v)[:200] for k, v in facts.items() if isinstance(k, str) and v}
     except Exception as e:
         log.warning("lead lookup failed for %s: %s", lead_id, e)
     return lead

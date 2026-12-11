@@ -25,6 +25,7 @@ class Settings:
     emotion_on: bool = True  # let the customer's mood change the voice's pace/pitch
     tts_pace_jitter: float = 0.03  # vary each line's speed by up to ±3%, like a person
     tts_pace: float = 1.05  # 1.0 = default; Sarvam: start at 1.0 for conversation, intelligibility drops above ~1.15
+    agent_named: bool = True  # introduce the AI assistant by its voice's name ("Aparna, ... की AI assistant")
     agent_gender: str = "f"  # drives Hindi verb forms in the script ("rahi"/"raha")
 
     # --- call behaviour ----------------------------------------------------
@@ -77,6 +78,7 @@ class Settings:
             emotion_on=os.getenv("VOICEQ_EMOTION", "on").lower() not in ("off", "0", "false"),
             tts_pace_jitter=float(os.getenv("VOICEQ_TTS_PACE_JITTER", cls.tts_pace_jitter)),
             tts_pace=float(os.getenv("VOICEQ_TTS_PACE", cls.tts_pace)),
+            agent_named=os.getenv("VOICEQ_AGENT_NAMED", "on").lower() not in ("off", "0", "false"),
             agent_gender=os.getenv("VOICEQ_AGENT_GENDER", cls.agent_gender),
             default_language=os.getenv("VOICEQ_DEFAULT_LANGUAGE", cls.default_language),
             sample_rate=int(os.getenv("VOICEQ_SAMPLE_RATE", cls.sample_rate)),

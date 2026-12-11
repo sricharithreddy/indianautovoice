@@ -92,7 +92,9 @@ class Brain:
         gender: str = "f",
         max_turns: int = 7,
         llm_timeout_s: float = 4.0,
+        name: str | None = None,
     ):
+        self.name = name  # the AI assistant's name, taken from its voice
         self.lead = lead
         self.llm = llm
         self.gender = gender
@@ -114,7 +116,7 @@ class Brain:
 
     # -- first line ---------------------------------------------------------------
     def open(self) -> str:
-        line = greeting(self.lead, self.gender)
+        line = greeting(self.lead, self.gender, self.name)
         self.history = [
             {"role": "user", "content": "(call connected)"},
             {"role": "assistant", "content": line},
@@ -129,7 +131,7 @@ class Brain:
             return None
         text = customer_text.strip()
         spec = Speculation(text)
-        sys_prompt = system_prompt(self.lead, self.slots, self.customer_turns + 1, self.max_turns, self.gender)
+        sys_prompt = system_prompt(self.lead, self.slots, self.customer_turns + 1, self.max_turns, self.gender, self.name)
         history = self.history + [{"role": "user", "content": text}]
         spec.task = asyncio.create_task(asyncio.wait_for(self.llm.respond(sys_prompt, history, spec.relay), self.llm_timeout_s))
         return spec
@@ -171,7 +173,7 @@ class Brain:
         if self._llm_dead:
             return None
         try:
-            sys_prompt = system_prompt(self.lead, self.slots, self.customer_turns, self.max_turns, self.gender)
+            sys_prompt = system_prompt(self.lead, self.slots, self.customer_turns, self.max_turns, self.gender, self.name)
             relay = None
             if on_say is not None:
 
