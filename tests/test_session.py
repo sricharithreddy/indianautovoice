@@ -205,3 +205,41 @@ async def test_waits_for_hello_before_greeting(settings, lead):
     await asyncio.wait_for(s.run(), 15)
     greeted = await c
     assert 0.35 < greeted < 1.5  # greeted right after the hello, not before it and not after the full wait
+
+
+def test_strip_leading_ack():
+    from voiceq.session import strip_leading_ack
+
+    assert strip_leading_ack("जी, आप कब आएँगे?", "अच्छा,") == "आप कब आएँगे?"
+    assert strip_leading_ack("ठीक है। कौन सा model?", "जी,") == "कौन सा model?"
+    assert strip_leading_ack("जीप चाहिए?", "जी,") == "जीप चाहिए?"
+    assert strip_leading_ack("जी", "जी,") == "जी"
+
+
+async def test_slow_reply_gets_a_filler_first(settings, lead):
+    settings = settings.__class__(**{**settings.__dict__, "filler_chance": 1.0, "filler_after_s": 0.3})
+
+    class Delayed(FakeLLM):
+        async def respond(self, system, history, on_say=None):
+            await asyncio.sleep(0.8)
+            return await super().respond(system, history, on_say)
+
+    llm = Delayed([say("जी, कब तक लेना है?", wants_car="yes"), say("धन्यवाद", end=True, wants_car="no")])
+    s, tr, stt, tts, sink = make(settings, lead, llm)
+
+    async def cust():
+        await tts.spoken_q.get()
+        await asyncio.sleep(0.25)
+        stt.push("transcript", "haan")
+        filler = await tts.spoken_q.get()
+        reply = await tts.spoken_q.get()
+        await asyncio.sleep(0.25)
+        stt.push("transcript", "nahi lena")
+        return filler, reply
+
+    c = asyncio.create_task(cust())
+    await asyncio.wait_for(s.run(), 15)
+    filler, reply = await c
+    assert filler in CallSession.FILLERS["hi-IN"]
+    assert reply == "कब तक लेना है?"
+    assert [t for t, _ in tts.spoken].count("कब तक लेना है?") == 1

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 import contextlib
 import logging
@@ -63,6 +64,8 @@ class CallSession:
         self._barge = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self._tts_chars = 0
+        self._last_filler: str | None = None
+        self._speak_lock = asyncio.Lock()
         self.gate = PrimarySpeakerGate(settings.gate_ratio, settings.primary_gate)
         self._stt_bytes = 0
         self._crashed = False
@@ -123,19 +126,44 @@ class CallSession:
             if turn.end_call:
                 return
 
+    # Words a person says while working out the answer. Used only when the reply is slow, not every time,
+    # and never the same one twice in a row, so there is no fixed pattern to notice.
+    FILLERS = {
+        "hi-IN": ["जी,", "अच्छा,", "हम्म,", "हाँ जी,", "अच्छा अच्छा,", "ओके,", "जी, एक सेकंड,"],
+        "en-IN": ["Right,", "Okay,", "Hmm,", "Got it,", "Sure,"],
+    }
+
     async def _think_and_speak(self, text: str):
-        """Get the reply and speak it. The first line starts playing as soon as Claude has written it,
-        while the rest of its answer (the extracted facts) is still streaming in."""
+        """Get the reply and speak it. The line starts playing as soon as Claude has written it, while the
+        rest of its answer (the extracted facts) is still streaming in. If even that is slow, say a short
+        natural filler first so the line never goes dead."""
         loop = asyncio.get_running_loop()
         t0 = loop.time()
         early: dict = {}
+        ready = asyncio.Event()
+        lang0 = self.brain.lang
 
         def on_say(say: str, lang: str, emotion: str) -> None:
             early["say"], early["at"] = say, loop.time() - t0
-            early["task"] = asyncio.create_task(self._speak(say, lang, emotion))
+            spoken = strip_leading_ack(say, early["filler"]) if early.get("filler") else say
+            early["task"] = asyncio.create_task(self._speak(spoken, lang, emotion))
+            ready.set()
 
-        turn = await self.brain.handle(text, on_say if self.s.stream_reply else None)
+        task = asyncio.create_task(self.brain.handle(text, on_say if self.s.stream_reply else None))
+        filler_task = None
+        options = self.FILLERS.get(lang0)
+        if self.s.filler_after_s > 0 and options and random.random() < self.s.filler_chance:
+            waiter = asyncio.create_task(ready.wait())
+            done, _ = await asyncio.wait({task, waiter}, timeout=self.s.filler_after_s, return_when=asyncio.FIRST_COMPLETED)
+            waiter.cancel()
+            if not done:
+                choices = [f for f in options if f != self._last_filler] or options
+                early["filler"] = self._last_filler = random.choice(choices)
+                filler_task = asyncio.create_task(self._speak(early["filler"], lang0, "warm"))
+        turn = await task
         took = loop.time() - t0
+        if filler_task is not None:
+            await filler_task
         if "task" in early:
             await self._notify("sys", f"(started speaking after {early['at']:.1f}s; full answer {took:.1f}s)")
             await early["task"]
@@ -143,7 +171,8 @@ class CallSession:
                 await self._speak(turn.say, turn.lang, turn.emotion)
         else:
             await self._notify("sys", f"(reply took {took:.1f}s{' via Claude' if turn.used_llm else ''})")
-            await self._speak(turn.say, turn.lang, turn.emotion)
+            say = strip_leading_ack(turn.say, early["filler"]) if early.get("filler") else turn.say
+            await self._speak(say, turn.lang, turn.emotion)
         return turn
 
     async def _wait_for_hello(self) -> None:
@@ -196,7 +225,11 @@ class CallSession:
                 await fn(who, text)
 
     async def _speak(self, text: str, language: str | None = None, emotion: str | None = None) -> None:
-        """Play `text`; stop immediately if the customer starts talking over it."""
+        """Play `text`; stop immediately if the customer starts talking over it. One line at a time."""
+        async with self._speak_lock:
+            await self._speak_locked(text, language, emotion)
+
+    async def _speak_locked(self, text: str, language: str | None = None, emotion: str | None = None) -> None:
         await self._notify("bot", text)
         lang = language or self.brain.lang
         self._tts_chars += len(text)
@@ -305,3 +338,21 @@ def is_stop_word(text: str) -> bool:
     t = re.sub(r"[।.,!?\-]", " ", text.lower()).split()
     joined = " ".join(t)
     return joined in _STOP or (len(t) <= 3 and any(w in _STOP for w in t[:1])) or " ".join(t[:2]) in _STOP
+
+
+_ACKS = ("जी", "अच्छा", "हम्म", "ओके", "ठीक है", "हाँ जी", "समझ गई", "समझ गया", "right", "okay", "ok", "hmm", "got it", "sure")
+
+
+def strip_leading_ack(say: str, filler: str) -> str:
+    """After a filler, drop the reply's own opening acknowledgement ('जी,' then 'जी, ...' sounds robotic)."""
+    s = say.lstrip()
+    low = s.lower()
+    for ack in sorted(_ACKS, key=len, reverse=True):
+        if low.startswith(ack):
+            rest = s[len(ack):]
+            if not rest or rest[0] in " ,।.!?-":
+                rest = rest.lstrip(" ,।.!?-")
+                if rest:
+                    return rest
+            break
+    return say
