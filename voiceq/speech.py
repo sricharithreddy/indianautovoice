@@ -31,7 +31,9 @@ class STT(Protocol):
 
 
 class TTS(Protocol):
-    def synth(self, text: str, language: str, rate: int | None = None) -> AsyncIterator[bytes]: ...  # raw PCM chunks
+    def synth(
+        self, text: str, language: str, rate: int | None = None, emotion: str | None = None
+    ) -> AsyncIterator[bytes]: ...  # raw PCM chunks
     async def close(self) -> None: ...
 
 
@@ -96,6 +98,18 @@ class SarvamSTT:
                 await self._cm.__aexit__(None, None, None)
 
 
+# How each emotion changes delivery. pace multiplies the base pace; pitch is added (-0.5..0.5).
+# v3 also takes temperature (more expressive when higher); v4-flash ignores it.
+EMOTIONS = {
+    "warm": (1.0, 0.0, 0.6),
+    "cheerful": (1.06, 0.12, 0.8),
+    "empathetic": (0.92, -0.08, 0.7),
+    "apologetic": (0.94, -0.06, 0.6),
+    "calm": (0.95, -0.1, 0.5),
+    "brisk": (1.1, 0.03, 0.6),
+}
+
+
 class SarvamTTS:
     """One streaming connection kept open for the whole call, so only the first line pays the
     TLS + handshake cost (~150-300 ms). Create one instance per call; it is not shared.
@@ -117,7 +131,7 @@ class SarvamTTS:
         self._temperature = temperature  # bulbul:v3 only; v4-flash has no temperature
         self._cm = None
         self._ws = None
-        self._cfg: tuple[str, int] | None = None  # (language, rate) the socket is configured for
+        self._cfg: tuple[str, int, str] | None = None  # (language, rate, emotion) the socket is configured for
 
     async def _connect(self) -> None:
         from sarvamai import AsyncSarvamAI
@@ -133,36 +147,41 @@ class SarvamTTS:
             with contextlib.suppress(Exception):
                 await cm.__aexit__(None, None, None)
 
-    async def _ready(self, language: str, rate: int) -> None:
+    async def _ready(self, language: str, rate: int, emotion: str | None = None) -> None:
+        emo = emotion if emotion in EMOTIONS else "warm"
+        pace_k, pitch, temp = EMOTIONS[emo]
         if self._ws is None:
             await self._connect()
-        if self._cfg != (language, rate):
+        if self._cfg != (language, rate, emo):
             kw = dict(
                 target_language_code=language,
                 speaker=self._speaker,
                 speech_sample_rate=rate,
                 output_audio_codec="linear16",
-                pace=self._pace,
+                pace=round(min(1.3, max(0.7, self._pace * pace_k)), 2),
+                pitch=pitch,
                 enable_preprocessing=True,  # numbers, dates and mixed script read properly
                 min_buffer_size=30,  # lowest allowed; we flush after every line anyway
             )
-            if self._temperature is not None and self._model == "bulbul:v3":
-                kw["temperature"] = self._temperature
+            if self._model == "bulbul:v3":
+                kw["temperature"] = self._temperature if self._temperature is not None else temp
             await self._ws.configure(**kw)
-            self._cfg = (language, rate)
+            self._cfg = (language, rate, emo)
 
     async def prewarm(self, language: str = "hi-IN", rate: int | None = None) -> None:
         with contextlib.suppress(Exception):
             await self._ready(language, rate or self._rate)
 
-    async def synth(self, text: str, language: str = "hi-IN", rate: int | None = None) -> AsyncIterator[bytes]:
+    async def synth(
+        self, text: str, language: str = "hi-IN", rate: int | None = None, emotion: str | None = None
+    ) -> AsyncIterator[bytes]:
         rate = rate or self._rate
         got_audio = False
         finished = False
         try:
             for attempt in (0, 1):
                 try:
-                    await self._ready(language, rate)
+                    await self._ready(language, rate, emotion)
                     await self._ws.convert(text)
                     await self._ws.flush()
                     async for msg in self._ws:
@@ -199,12 +218,14 @@ class CachedTTS:
         self.hits = 0
         self.misses = 0
 
-    def _path(self, text: str, language: str, rate: int | None) -> Path:
-        h = hashlib.sha256(f"{self._tag}|{rate}|{language}|{text}".encode()).hexdigest()[:24]
+    def _path(self, text: str, language: str, rate: int | None, emotion: str | None = None) -> Path:
+        h = hashlib.sha256(f"{self._tag}|{rate}|{language}|{emotion or 'warm'}|{text}".encode()).hexdigest()[:24]
         return self._dir / f"{h}.pcm"
 
-    async def synth(self, text: str, language: str = "hi-IN", rate: int | None = None) -> AsyncIterator[bytes]:
-        p = self._path(text, language, rate)
+    async def synth(
+        self, text: str, language: str = "hi-IN", rate: int | None = None, emotion: str | None = None
+    ) -> AsyncIterator[bytes]:
+        p = self._path(text, language, rate, emotion)
         if p.exists():
             self.hits += 1
             data = p.read_bytes()
@@ -213,7 +234,7 @@ class CachedTTS:
             return
         self.misses += 1
         buf = bytearray()
-        async for chunk in self._inner.synth(text, language, rate):
+        async for chunk in self._inner.synth(text, language, rate, emotion):
             buf += chunk
             yield chunk
         if buf:  # only reached when the stream was fully consumed (not on barge-in)

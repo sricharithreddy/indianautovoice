@@ -71,6 +71,15 @@ HANDLING
 - Silent or unclear: ask once, simply. Do not repeat the same words.
 - When you have enough, thank them, say the sales executive will contact them, and end_call true.
 
+EMOTION (set `emotion` every turn, from how the customer just sounded)
+- cheerful: they are positive or excited (ready to buy, happy to talk).
+- warm: neutral or polite; the default.
+- empathetic: they are worried, disappointed, or sharing a problem (budget, bad experience, family reason).
+- apologetic: wrong number, you disturbed them, or you misunderstood.
+- calm: they sound irritated or sharp; lower the energy, stay steady, do not push.
+- brisk: they are busy or hurried; be quick and light.
+Let the words carry the feeling too: a short "ओह, समझ सकती हूँ" before an empathetic reply, a warm "वाह, बढ़िया" when they are excited. Never overdo it.
+
 STATE SO FAR (JSON): {slots.as_dict()}
 This is customer turn {turn} of at most {max_turns}. Call the respond tool every turn."""
 
@@ -84,6 +93,11 @@ RESPOND_TOOL = {
             "say": {"type": "string", "description": "What to speak next. One short sentence."},
             "lang": {"type": "string", "description": "BCP-47 code of the language of `say`, e.g. hi-IN."},
             "end_call": {"type": "boolean", "description": "True when this line is the goodbye."},
+            "emotion": {
+                "type": "string",
+                "enum": ["warm", "cheerful", "empathetic", "apologetic", "calm", "brisk"],
+                "description": "How `say` should sound, chosen from how the customer sounded.",
+            },
             "slots": {
                 "type": "object",
                 "description": "Only fields learned or changed this turn.",

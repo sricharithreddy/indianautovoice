@@ -29,6 +29,10 @@ class Turn:
     end_call: bool
     lang: str
     used_llm: bool
+    emotion: str = "warm"
+
+
+EMOTIONS = {"warm", "cheerful", "empathetic", "apologetic", "calm", "brisk"}
 
 
 def merge_slots(slots: Slots, patch: dict[str, Any]) -> None:
@@ -107,10 +111,10 @@ class Brain:
         # Safety net: hard signals are honoured even if the LLM missed them.
         if rules.is_dnd(text) and not self.slots.dnd:
             self.slots.dnd, self.slots.wants_car = True, "no"
-            turn = Turn(rules._BYE[rules._lang(self.lang)]["dnd"], True, self.lang, turn.used_llm)
+            turn = Turn(rules._BYE[rules._lang(self.lang)]["dnd"], True, self.lang, turn.used_llm, "apologetic")
         if rules.is_wrong_number(text) and not self.slots.wrong_number:
             self.slots.wrong_number = True
-            turn = Turn(rules._BYE[rules._lang(self.lang)]["wrong"], True, self.lang, turn.used_llm)
+            turn = Turn(rules._BYE[rules._lang(self.lang)]["wrong"], True, self.lang, turn.used_llm, "apologetic")
 
         if not turn.end_call and self.customer_turns >= self.max_turns:
             bye = rules._BYE[rules._lang(self.lang)]["default"]
@@ -135,7 +139,8 @@ class Brain:
                 self.lang = lang
             self._llm_failures = 0
             self._last_used_llm = True
-            return Turn(say[:320], bool(out.get("end_call")), self.lang, True)
+            emo = str(out.get("emotion", "warm")).lower()
+            return Turn(say[:320], bool(out.get("end_call")), self.lang, True, emo if emo in EMOTIONS else "warm")
         except Exception as e:  # timeout, API error, bad payload: all handled the same way
             self._llm_failures += 1
             self._llm_dead = self._llm_failures >= 2

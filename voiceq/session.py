@@ -106,7 +106,7 @@ class CallSession:
                 continue
             silences = 0
             turn = await self.brain.handle(text)
-            await self._speak(turn.say, turn.lang)
+            await self._speak(turn.say, turn.lang, turn.emotion)
             if turn.end_call:
                 return
 
@@ -128,13 +128,13 @@ class CallSession:
                 deadline = max(deadline, 1.5)  # they are still talking
 
     # --------------------------------------------------------------- speaking
-    async def _speak(self, text: str, language: str | None = None) -> None:
+    async def _speak(self, text: str, language: str | None = None, emotion: str | None = None) -> None:
         """Play `text`; stop immediately if the customer starts talking over it."""
         lang = language or self.brain.lang
         self._tts_chars += len(text)
         self._barge.clear()
         self._speaking = True
-        player = asyncio.create_task(self._play(text, lang))
+        player = asyncio.create_task(self._play(text, lang, emotion))
         barge = asyncio.create_task(self._barge.wait())
         try:
             await asyncio.wait({player, barge}, return_when=asyncio.FIRST_COMPLETED)
@@ -150,11 +150,11 @@ class CallSession:
             barge.cancel()
             self._speaking = False
 
-    async def _play(self, text: str, lang: str) -> None:
+    async def _play(self, text: str, lang: str, emotion: str | None = None) -> None:
         loop = asyncio.get_running_loop()
         play_end = loop.time()  # when everything sent so far will have finished playing
         rate = getattr(self.transport, "out_rate", self.s.sample_rate)
-        async for pcm in self.tts.synth(text, lang, rate):
+        async for pcm in self.tts.synth(text, lang, rate, emotion):
             for piece in chunk_pcm(pcm):
                 await self.transport.send_audio(piece)
                 play_end = max(play_end, loop.time()) + seconds(len(piece), rate)

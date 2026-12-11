@@ -98,11 +98,27 @@ function down(buf,from,to){ // average-downsample float32 -> int16 at 8 kHz
   for(let i=0;i<n;i++){let s=0,c=0;for(let j=Math.floor(i*r);j<Math.floor((i+1)*r)&&j<buf.length;j++){s+=buf[j];c++}
     const v=Math.max(-1,Math.min(1,s/(c||1)));out[i]=v<0?v*32768:v*32767}
   return out}
+let fx=null;
+function phoneIn(){
+  if(fx)return fx;
+  // Make the bot sound like it is on a phone line: 300-3400 Hz band, slight mid boost, compression, faint line hiss.
+  const hp=ctx.createBiquadFilter();hp.type="highpass";hp.frequency.value=320;
+  const lp=ctx.createBiquadFilter();lp.type="lowpass";lp.frequency.value=3200;lp.Q.value=0.9;
+  const mid=ctx.createBiquadFilter();mid.type="peaking";mid.frequency.value=1700;mid.gain.value=4;mid.Q.value=0.8;
+  const comp=ctx.createDynamicsCompressor();comp.threshold.value=-30;comp.ratio.value=6;comp.attack.value=0.003;comp.release.value=0.15;
+  const g=ctx.createGain();g.gain.value=1.15;
+  hp.connect(lp);lp.connect(mid);mid.connect(comp);comp.connect(g);g.connect(ctx.destination);
+  const nb=ctx.createBuffer(1,ctx.sampleRate*2,ctx.sampleRate),nd=nb.getChannelData(0);
+  for(let i=0;i<nd.length;i++)nd[i]=(Math.random()*2-1)*0.012;
+  const ns=ctx.createBufferSource();ns.buffer=nb;ns.loop=true;
+  const nf=ctx.createBiquadFilter();nf.type="bandpass";nf.frequency.value=1200;nf.Q.value=0.5;
+  ns.connect(nf);nf.connect(ctx.destination);ns.start();
+  fx=hp;return fx}
 function play(pcm){
   const i16=new Int16Array(pcm.buffer,pcm.byteOffset,pcm.byteLength>>1);
   const b=ctx.createBuffer(1,i16.length,__RATE__),d=b.getChannelData(0);
   for(let i=0;i<i16.length;i++)d[i]=i16[i]/32768;
-  const s=ctx.createBufferSource();s.buffer=b;s.connect(ctx.destination);
+  const s=ctx.createBufferSource();s.buffer=b;s.connect(phoneIn());
   playAt=Math.max(playAt,ctx.currentTime+0.05);s.start(playAt);playAt+=b.duration;
   sources.push(s);s.onended=()=>{sources=sources.filter(x=>x!==s)}}
 function clearPlayback(){sources.forEach(s=>{try{s.stop()}catch(e){}});sources=[];playAt=0}

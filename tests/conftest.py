@@ -78,7 +78,7 @@ class FakeTTS:
         self.spoken = []
         self.spoken_q = asyncio.Queue()
 
-    async def synth(self, text, language="hi-IN", rate=None):
+    async def synth(self, text, language="hi-IN", rate=None, emotion=None):
         self.spoken.append((text, language))
         self.spoken_q.put_nowait(text)
         total = int(self.seconds * 16000)
