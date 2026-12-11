@@ -22,7 +22,7 @@ def derive_outcome(s: Slots, *, customer_turns: int) -> Outcome:
         if t is None or t <= 30 or s.test_drive == "yes":
             return Outcome.INTERESTED_WARM
         return Outcome.INTERESTED_LATER
-    if s.busy or s.callback_when:
+    if s.busy or s.callback_when or s.wants_human:
         return Outcome.CALLBACK
     return Outcome.UNCLEAR
 
@@ -57,6 +57,8 @@ def summarize(s: Slots, outcome: Outcome) -> str:
     if s.wants_car == "no":
         why = f" ({s.not_interested_reason})" if s.not_interested_reason else ""
         return f"Not interested in buying a car{why}."
+    if s.wants_human:
+        bits.append("Wants a person to call (not the AI)")
     if s.wants_car == "yes":
         bits.append("Interested in buying")
     elif s.wants_car == "unsure":

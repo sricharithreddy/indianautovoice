@@ -20,7 +20,7 @@ _ENUMS = {
     "payment_kind": {"partial", "full"},
 }
 _STR = ("model", "visit_when", "callback_when", "not_interested_reason")
-_BOOL = ("exchange", "wrong_number", "dnd", "busy")
+_BOOL = ("exchange", "wrong_number", "dnd", "busy", "wants_human")
 
 
 @dataclass
@@ -32,7 +32,7 @@ class Turn:
     emotion: str = "warm"
 
 
-EMOTIONS = {"warm", "cheerful", "empathetic", "apologetic", "calm", "brisk"}
+EMOTIONS = {"warm", "cheerful", "playful", "empathetic", "apologetic", "calm", "brisk"}
 
 
 class Speculation:

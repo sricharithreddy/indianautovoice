@@ -36,6 +36,7 @@ class Slots:
     wrong_number: bool = False
     dnd: bool = False  # asked us to stop calling
     busy: bool = False
+    wants_human: bool = False  # asked for a person instead of the AI
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)

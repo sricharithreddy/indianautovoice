@@ -111,3 +111,21 @@ def test_score_ordering():
 def test_summary_mentions_payment():
     s, o = _o(wants_car="yes", timeline_days=3, payment_amount=100000, payment_kind="partial")
     assert "100,000" in summarize(s, o) and "partial" in summarize(s, o)
+
+
+def test_wants_human_is_a_callback_and_noted():
+    from voiceq.outcome import derive_outcome, summarize
+    from voiceq.schema import Outcome, Slots
+
+    s = Slots(wants_human=True, callback_when="shaam 6 baje")
+    o = derive_outcome(s, customer_turns=2)
+    assert o == Outcome.CALLBACK and "person" in summarize(s, o)
+
+
+def test_merge_accepts_wants_human_and_playful_is_valid():
+    from voiceq.brain import EMOTIONS, merge_slots
+    from voiceq.schema import Slots
+
+    s = Slots()
+    merge_slots(s, {"wants_human": True})
+    assert s.wants_human and "playful" in EMOTIONS
