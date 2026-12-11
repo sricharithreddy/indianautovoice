@@ -8,6 +8,8 @@ The page is for testing voice quality and conversation flow; real calls use the 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import html
 
 import json
 import logging
@@ -91,7 +93,17 @@ async def llmcheck(request: Request, key: str = ""):
 async def talk(key: str = ""):
     if not _key_ok(key):
         return PlainTextResponse("Not found", status_code=404)
-    return HTMLResponse(PAGE.replace("__KEY__", key).replace("__RATE__", str(web_rate())))
+    from . import server as srv
+    from .speech import VOICES
+
+    default = srv.SETTINGS.tts_speaker
+    opts = "".join(
+        f'<option value="{html.escape(v)}"{" selected" if v == default else ""}>{html.escape(label)}</option>'
+        for v, (label, _) in VOICES.items()
+    )
+    if default not in VOICES:
+        opts = f'<option value="" selected>{html.escape(default)} (server setting)</option>' + opts
+    return HTMLResponse(PAGE.replace("__KEY__", key).replace("__RATE__", str(web_rate())).replace("__VOICES__", opts))
 
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -113,6 +125,8 @@ button.stop{background:#b3261e}
 <label>Language</label>
 <select id="lang"><option value="hi-IN">Hindi / Hinglish</option><option value="en-IN">English</option>
 <option value="te-IN">Telugu</option><option value="ta-IN">Tamil</option><option value="kn-IN">Kannada</option></select>
+<label>Voice</label><select id="voice">__VOICES__</select>
+<label>Sound</label><select id="sound"><option value="phone">Phone line (like a real call)</option><option value="clear">Clear (no phone filter)</option></select>
 <button id="go">Start call</button>
 <div class="note">Use earphones, otherwise the bot hears itself. Reply as a real customer would: busy, interested, not interested, or ask "are you a robot?"</div>
 <div id="meter" style="font:12px monospace;margin:6px 0">mic level: —</div>
@@ -126,7 +140,7 @@ function down(buf,from,to){ // average-downsample float32 -> int16 at 8 kHz
   for(let i=0;i<n;i++){let s=0,c=0;for(let j=Math.floor(i*r);j<Math.floor((i+1)*r)&&j<buf.length;j++){s+=buf[j];c++}
     const v=Math.max(-1,Math.min(1,s/(c||1)));out[i]=v<0?v*32768:v*32767}
   return out}
-let fx=null;
+let fx=null,usePhone=true;
 function phoneIn(){
   if(fx)return fx;
   // Make the bot sound like it is on a phone line: 300-3400 Hz band, slight mid boost, compression. No added noise: fake static sounds artificial.
@@ -141,14 +155,14 @@ function play(pcm){
   const i16=new Int16Array(pcm.buffer,pcm.byteOffset,pcm.byteLength>>1);
   const b=ctx.createBuffer(1,i16.length,__RATE__),d=b.getChannelData(0);
   for(let i=0;i<i16.length;i++)d[i]=i16[i]/32768;
-  const s=ctx.createBufferSource();s.buffer=b;s.connect(phoneIn());
+  const s=ctx.createBufferSource();s.buffer=b;s.connect(usePhone?phoneIn():ctx.destination);
   playAt=Math.max(playAt,ctx.currentTime+0.05);s.start(playAt);playAt+=b.duration;
   sources.push(s);s.onended=()=>{sources=sources.filter(x=>x!==s)}}
 function clearPlayback(){sources.forEach(s=>{try{s.stop()}catch(e){}});sources=[];playAt=0}
 async function start(){
   ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
   stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
-  const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value});
+  const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value,voice:$("voice").value,sound:$("sound").value});usePhone=$("sound").value!=="clear";
   ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/web/ws?"+q);
   ws.binaryType="arraybuffer";
   ws.onmessage=e=>{if(typeof e.data==="string"){const m=JSON.parse(e.data);if(m.event==="clear")clearPlayback();else if(m.event==="log")log((m.who==="you"?"YOU HEARD AS: ":m.who==="bot"?"BOT: ":"")+m.text)}else play(new Uint8Array(e.data))};
@@ -172,7 +186,7 @@ async def web_ws(ws: WebSocket):
     from . import server as srv
     from .script import SUPPORTED_LANGS, Lead
     from .session import CallSession
-    from .speech import SarvamSTT
+    from .speech import VOICES, SarvamSTT
 
     q = ws.query_params
     if not _key_ok(q.get("key")):
@@ -187,11 +201,15 @@ async def web_ws(ws: WebSocket):
         model=(q.get("model") or "")[:40] or None,
         language=lang,
     )
-    stt = SarvamSTT(srv.SETTINGS.sarvam_api_key, srv.SETTINGS.stt_model, srv.SETTINGS.sample_rate)
-    tts = ws.app.state.make_tts()
+    settings = srv.SETTINGS
+    voice = q.get("voice")
+    if voice in VOICES and settings.tts_model == "bulbul:v4-flash":  # persona ids only exist on v4-flash
+        settings = dataclasses.replace(settings, tts_speaker=voice, agent_gender=VOICES[voice][1])
+    stt = SarvamSTT(settings.sarvam_api_key, settings.stt_model, settings.sample_rate)
+    tts = ws.app.state.make_tts(settings.tts_speaker)
     asyncio.create_task(tts.prewarm(lead.language, web_rate()))
     session = CallSession(
-        srv.SETTINGS, lead, WebTransport(ws, web_rate()), stt, tts, ws.app.state.llm, ws.app.state.sink,
+        settings, lead, WebTransport(ws, web_rate()), stt, tts, ws.app.state.llm, ws.app.state.sink,
         call_sid=f"web-{secrets.token_hex(4)}",
     )
     srv._ACTIVE += 1

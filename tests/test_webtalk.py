@@ -78,3 +78,15 @@ def test_llmcheck_reports_error(monkeypatch):
     assert c.get("/llmcheck?key=bad").status_code == 404
     r = c.get("/llmcheck?key=k").json()
     assert r["ok"] is False and "credit balance" in r["error"]
+
+
+def test_page_lists_voices(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("VOICEQ_TALK_KEY", "k")
+    app = FastAPI()
+    app.include_router(router)
+    body = TestClient(app).get("/talk?key=k").text
+    assert 'id="voice"' in body and "simran_enhi_customer" in body and "__VOICES__" not in body
+    assert 'value="aparna_hi_customer" selected' in body

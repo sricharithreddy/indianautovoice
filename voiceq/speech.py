@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import random
 import contextlib
 import hashlib
 import json
@@ -100,6 +101,25 @@ class SarvamSTT:
                 await self._cm.__aexit__(None, None, None)
 
 
+# Bulbul v4 Flash personas worth comparing for Hindi/Hinglish sales calls: id -> (label, gender).
+# Gender drives the Hindi verb forms in the script ("बोल रही"/"बोल रहा"), so it must match the voice.
+VOICES = {
+    "aparna_hi_customer": ("Aparna - Hindi, warm (Sarvam's top pick for Hindi sales)", "f"),
+    "simran_enhi_customer": ("Simran - Hinglish, customer calls", "f"),
+    "ishita_enhi_customer": ("Ishita - Hinglish, customer calls", "f"),
+    "ishita_enhi_customer_expressive": ("Ishita - Hinglish, expressive", "f"),
+    "shalini_enhi_customer": ("Shalini - Hinglish, customer calls", "f"),
+    "ritu_hi_sales": ("Ritu - Hindi, sales", "f"),
+    "simran_hi_automobile": ("Simran - Hindi, automobile", "f"),
+    "kavya_hi_conversational": ("Kavya - Hindi, conversational", "f"),
+    "shreya_hi_conversational": ("Shreya - Hindi, conversational", "f"),
+    "shubh_hi_customer": ("Shubh - Hindi, male (Sarvam's top male pick for Hindi sales)", "m"),
+    "shubh_enhi_banking": ("Shubh - Hinglish, male, soft-spoken", "m"),
+    "sunny_enhi_customer": ("Sunny - Hinglish, male", "m"),
+    "aditya_hi_sales": ("Aditya - Hindi, male, sales", "m"),
+    "tarun_hi_sales": ("Tarun - Hindi, male, sales", "m"),
+}
+
 # How each emotion changes delivery. pace multiplies the base pace; pitch is added (-0.5..0.5).
 # v3 also takes temperature (more expressive when higher); v4-flash ignores it.
 EMOTIONS = {
@@ -127,13 +147,15 @@ class SarvamTTS:
         sample_rate: int = 8000,
         pace: float = 1.0,
         temperature: float | None = None,
+        pace_jitter: float = 0.0,
     ):
         self._key, self._model, self._speaker, self._rate = api_key, model, speaker, sample_rate
         self._pace = pace
+        self._jitter = pace_jitter  # people never say two lines at exactly the same speed
         self._temperature = temperature  # bulbul:v3 only; v4-flash has no temperature
         self._cm = None
         self._ws = None
-        self._cfg: tuple[str, int, str] | None = None  # (language, rate, emotion) the socket is configured for
+        self._cfg: tuple | None = None  # (language, rate, emotion, pace) the socket is configured for
 
     async def _connect(self) -> None:
         from sarvamai import AsyncSarvamAI
@@ -152,15 +174,18 @@ class SarvamTTS:
     async def _ready(self, language: str, rate: int, emotion: str | None = None) -> None:
         emo = emotion if emotion in EMOTIONS else "warm"
         pace_k, pitch, temp = EMOTIONS[emo]
+        if self._jitter:
+            pace_k *= 1 + random.uniform(-self._jitter, self._jitter)
+        pace = round(min(1.3, max(0.7, self._pace * pace_k)), 2)
         if self._ws is None:
             await self._connect()
-        if self._cfg != (language, rate, emo):
+        if self._cfg != (language, rate, emo, pace):
             kw = dict(
                 target_language_code=language,
                 speaker=self._speaker,
                 speech_sample_rate=rate,
                 output_audio_codec="linear16",
-                pace=round(min(1.3, max(0.7, self._pace * pace_k)), 2),
+                pace=pace,
                 pitch=pitch,
                 enable_preprocessing=True,  # numbers, dates and mixed script read properly
                 min_buffer_size=30,  # lowest allowed; we flush after every line anyway
@@ -168,7 +193,7 @@ class SarvamTTS:
             if self._model == "bulbul:v3":
                 kw["temperature"] = self._temperature if self._temperature is not None else temp
             await self._ws.configure(**kw)
-            self._cfg = (language, rate, emo)
+            self._cfg = (language, rate, emo, pace)
 
     async def prewarm(self, language: str = "hi-IN", rate: int | None = None) -> None:
         with contextlib.suppress(Exception):

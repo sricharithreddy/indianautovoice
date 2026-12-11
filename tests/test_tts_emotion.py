@@ -94,3 +94,18 @@ async def test_llm_emotion_parsed_and_validated():
         b = Brain(Lead(lead_id="1", name="A", dealer="D", model="Venue", language="hi-IN"), LLM(emo))
         t = await b.handle("budget kam hai")
         assert t.emotion == want
+
+
+@pytest.mark.asyncio
+async def test_pace_varies_slightly_between_lines():
+    t = SarvamTTS("k", "bulbul:v4-flash", "aparna_hi_customer", 24000, 1.0, pace_jitter=0.03)
+    ws = FakeWS()
+
+    async def fake_connect():
+        t._ws, t._cfg = ws, None
+
+    t._connect = fake_connect
+    for i in range(12):
+        await _drain(t, f"line {i}", "warm")
+    paces = {c["pace"] for c in ws.configs}
+    assert len(paces) > 1 and all(0.97 <= p <= 1.03 for p in paces)
