@@ -30,9 +30,9 @@ class Settings:
     sample_rate: int = 8000  # Exotel default: 16-bit PCM, 8 kHz, mono
     primary_gate: bool = False  # mute speech far quieter than the caller (TV, people nearby)
     gate_ratio: float = 0.35  # 0.35 = about 9 dB quieter than the caller; higher mutes more
-    max_turns: int = 7  # customer turns before we wrap up politely
-    silence_timeout_s: float = 7.0
-    max_call_s: int = 150  # hard cap: a qualifying call should be ~1-2 min
+    max_turns: int = 14  # customer turns before we wrap up politely
+    silence_timeout_s: float = 9.0
+    max_call_s: int = 300  # hard cap: a sales call runs ~3-4 min
     # What may interrupt the bot while it speaks:
     #   "transcript": only recognised words (ignores traffic, fans, coughs). Default.
     #   "vad": any detected sound (fastest cut-off, but noisy rooms keep cutting the bot off)
