@@ -1,0 +1,159 @@
+"""Conversation brain: LLM first, keyword rules whenever the LLM can't answer in time."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+from . import rules
+from .llm import LLM
+from .script import SUPPORTED_LANGS, Lead, greeting, system_prompt
+from .schema import Slots
+
+log = logging.getLogger("voiceq.brain")
+
+_ENUMS = {
+    "wants_car": {"yes", "no", "unsure"},
+    "payment_mode": {"cash", "loan"},
+    "test_drive": {"yes", "no"},
+    "payment_kind": {"partial", "full"},
+}
+_STR = ("model", "visit_when", "callback_when", "not_interested_reason")
+_BOOL = ("exchange", "wrong_number", "dnd", "busy")
+
+
+@dataclass
+class Turn:
+    say: str
+    end_call: bool
+    lang: str
+    used_llm: bool
+
+
+def merge_slots(slots: Slots, patch: dict[str, Any]) -> None:
+    """Apply an LLM patch defensively. Anything malformed is dropped, never raised."""
+    for k, allowed in _ENUMS.items():
+        v = patch.get(k)
+        if isinstance(v, str) and v.lower() in allowed:
+            setattr(slots, k, v.lower())
+    for k in _STR:
+        v = patch.get(k)
+        if isinstance(v, str) and v.strip():
+            setattr(slots, k, v.strip()[:80])
+    for k in _BOOL:
+        v = patch.get(k)
+        if isinstance(v, bool) and v:  # flags only ever switch on
+            setattr(slots, k, True)
+        elif k == "exchange" and isinstance(v, bool):
+            slots.exchange = v
+    for k, cast, lo, hi in (
+        ("timeline_days", int, 0, 3650),
+        ("payment_amount", int, 1, 10**8),
+        ("budget_lakh", float, 0.1, 500.0),
+    ):
+        v = patch.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi:
+            setattr(slots, k, cast(v))
+
+
+class Brain:
+    def __init__(
+        self,
+        lead: Lead,
+        llm: LLM | None,
+        *,
+        gender: str = "f",
+        max_turns: int = 7,
+        llm_timeout_s: float = 4.0,
+    ):
+        self.lead = lead
+        self.llm = llm
+        self.gender = gender
+        self.max_turns = max_turns
+        self.llm_timeout_s = llm_timeout_s
+        self.slots = Slots()
+        self.lang = lead.language
+        self.customer_turns = 0
+        self.fallback_turns = 0
+        self.history: list[dict[str, str]] = []  # alternating user/assistant for the LLM
+        self.transcript: list[dict[str, str]] = []
+        self._asked: str | None = "time_ok"  # what the rule fallback last asked about
+        self._llm_dead = False  # after 2 consecutive failures stop paying the timeout each turn
+        self._llm_failures = 0
+        self._last_used_llm = False
+
+    # -- first line ---------------------------------------------------------------
+    def open(self) -> str:
+        line = greeting(self.lead, self.gender)
+        self.history = [
+            {"role": "user", "content": "(call connected)"},
+            {"role": "assistant", "content": line},
+        ]
+        self.transcript.append({"role": "bot", "text": line})
+        return line
+
+    # -- each customer turn ---------------------------------------------------------
+    async def handle(self, customer_text: str) -> Turn:
+        text = customer_text.strip()
+        self.customer_turns += 1
+        self.transcript.append({"role": "customer", "text": text})
+        self.history.append({"role": "user", "content": text})
+
+        turn = await self._ask_llm(text)
+        if turn is None:
+            turn = self._ask_rules(text)
+
+        # Safety net: hard signals are honoured even if the LLM missed them.
+        if rules.is_dnd(text) and not self.slots.dnd:
+            self.slots.dnd, self.slots.wants_car = True, "no"
+            turn = Turn(rules._BYE[rules._lang(self.lang)]["dnd"], True, self.lang, turn.used_llm)
+        if rules.is_wrong_number(text) and not self.slots.wrong_number:
+            self.slots.wrong_number = True
+            turn = Turn(rules._BYE[rules._lang(self.lang)]["wrong"], True, self.lang, turn.used_llm)
+
+        if not turn.end_call and self.customer_turns >= self.max_turns:
+            bye = rules._BYE[rules._lang(self.lang)]["default"]
+            turn = Turn(bye, True, self.lang, turn.used_llm)
+
+        self.history.append({"role": "assistant", "content": turn.say})
+        self.transcript.append({"role": "bot", "text": turn.say})
+        return turn
+
+    async def _ask_llm(self, text: str) -> Turn | None:
+        if self.llm is None or self._llm_dead:
+            return None
+        try:
+            sys_prompt = system_prompt(self.lead, self.slots, self.customer_turns, self.max_turns, self.gender)
+            out = await asyncio.wait_for(self.llm.respond(sys_prompt, self.history), self.llm_timeout_s)
+            say = str(out.get("say", "")).strip()
+            if not say:
+                raise ValueError("empty say")
+            merge_slots(self.slots, out.get("slots") or {})
+            lang = out.get("lang")
+            if isinstance(lang, str) and lang in SUPPORTED_LANGS:
+                self.lang = lang
+            self._llm_failures = 0
+            self._last_used_llm = True
+            return Turn(say[:320], bool(out.get("end_call")), self.lang, True)
+        except Exception as e:  # timeout, API error, bad payload: all handled the same way
+            self._llm_failures += 1
+            self._llm_dead = self._llm_failures >= 2
+            log.warning("LLM turn failed (%s: %s); using rules", type(e).__name__, e)
+            return None
+
+    def _ask_rules(self, text: str) -> Turn:
+        self.fallback_turns += 1
+        lang = self.lang if self.lang in ("hi-IN", "en-IN") else "hi-IN"
+        if self._last_used_llm:
+            # The LLM was driving, so our stored "last question" is stale. Rebuild it from the slots.
+            self._asked = next((k for k in rules._ORDER if getattr(self.slots, k) is None), "wants_car")
+        _, say, end, self._asked = rules.rule_turn(text, self.slots, lang, self._asked)
+        self._last_used_llm = False
+        return Turn(say, end, lang, False)
+
+    # -- when the customer says nothing ---------------------------------------------------
+    def reprompt(self) -> str:
+        if self.lang == "en-IN":
+            return "Hello, can you hear me? Are you still there?"
+        return "हेलो, क्या आप मुझे सुन पा रहे हैं?"

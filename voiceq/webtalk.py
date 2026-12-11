@@ -1,0 +1,155 @@
+"""Talk to the agent from a phone browser: no Exotel, no laptop. Open /talk?key=... and tap Start.
+
+Audio over the socket, both directions: binary frames of 16-bit little-endian mono PCM at 8 kHz.
+Server -> page also sends the text frame {"event":"clear"} to cut playback on barge-in.
+The page is for testing voice quality and conversation flow; real calls use the Exotel endpoint.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import secrets
+from typing import AsyncIterator
+
+from fastapi import APIRouter, WebSocket
+from fastapi.responses import HTMLResponse, PlainTextResponse
+from starlette.websockets import WebSocketDisconnect
+
+log = logging.getLogger("voiceq.webtalk")
+router = APIRouter()
+
+
+def _key_ok(given: str | None) -> bool:
+    """Every call here spends Sarvam and Claude credits, so the link is useless without the key."""
+    want = os.getenv("VOICEQ_TALK_KEY", "")
+    return bool(want) and secrets.compare_digest(given or "", want)
+
+
+class WebTransport:
+    def __init__(self, ws: WebSocket):
+        self._ws = ws
+
+    async def frames(self) -> AsyncIterator[bytes]:
+        try:
+            while True:
+                msg = await self._ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    return
+                if msg.get("bytes"):
+                    yield msg["bytes"]
+                elif msg.get("text") == "stop":
+                    return
+        except (WebSocketDisconnect, RuntimeError):
+            return
+
+    async def send_audio(self, pcm: bytes) -> None:
+        await self._ws.send_bytes(pcm)
+
+    async def clear(self) -> None:
+        await self._ws.send_text(json.dumps({"event": "clear"}))
+
+
+@router.get("/talk")
+async def talk(key: str = ""):
+    if not _key_ok(key):
+        return PlainTextResponse("Not found", status_code=404)
+    return HTMLResponse(PAGE.replace("__KEY__", key))
+
+
+PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>voiceq test call</title>
+<style>
+body{font:16px system-ui;margin:0;padding:20px;max-width:520px;margin:auto;color:#111}
+label{display:block;margin:10px 0 2px;font-size:13px;color:#555}
+input,select{width:100%;padding:10px;font-size:16px;border:1px solid #ccc;border-radius:8px;box-sizing:border-box}
+button{width:100%;padding:16px;margin-top:16px;font-size:18px;border:0;border-radius:10px;background:#111;color:#fff}
+button.stop{background:#b3261e}
+#log{margin-top:16px;font-size:15px;line-height:1.5;white-space:pre-wrap}
+.note{font-size:13px;color:#555;margin-top:8px}
+</style></head><body>
+<h2>voiceq test call</h2>
+<label>Customer name</label><input id="name" value="Ravi">
+<label>Car they enquired about</label><input id="model" value="Creta">
+<label>Dealership</label><input id="dealer" value="Sri Hyundai">
+<label>Language</label>
+<select id="lang"><option value="hi-IN">Hindi / Hinglish</option><option value="en-IN">English</option>
+<option value="te-IN">Telugu</option><option value="ta-IN">Tamil</option><option value="kn-IN">Kannada</option></select>
+<button id="go">Start call</button>
+<div class="note">Use earphones, otherwise the bot hears itself. Reply as a real customer would: busy, interested, not interested, or ask "are you a robot?"</div>
+<div id="log"></div>
+<script>
+const $=id=>document.getElementById(id);
+let ws,ctx,stream,proc,playAt=0,sources=[],running=false;
+function log(t){$("log").textContent+=t+"\n"}
+function down(buf,from,to){ // average-downsample float32 -> int16 at 8 kHz
+  const r=from/to,n=Math.floor(buf.length/r),out=new Int16Array(n);
+  for(let i=0;i<n;i++){let s=0,c=0;for(let j=Math.floor(i*r);j<Math.floor((i+1)*r)&&j<buf.length;j++){s+=buf[j];c++}
+    const v=Math.max(-1,Math.min(1,s/(c||1)));out[i]=v<0?v*32768:v*32767}
+  return out}
+function play(pcm){
+  const i16=new Int16Array(pcm.buffer,pcm.byteOffset,pcm.byteLength>>1);
+  const b=ctx.createBuffer(1,i16.length,8000),d=b.getChannelData(0);
+  for(let i=0;i<i16.length;i++)d[i]=i16[i]/32768;
+  const s=ctx.createBufferSource();s.buffer=b;s.connect(ctx.destination);
+  playAt=Math.max(playAt,ctx.currentTime+0.05);s.start(playAt);playAt+=b.duration;
+  sources.push(s);s.onended=()=>{sources=sources.filter(x=>x!==s)}}
+function clearPlayback(){sources.forEach(s=>{try{s.stop()}catch(e){}});sources=[];playAt=0}
+async function start(){
+  ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,channelCount:1}});
+  const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value});
+  ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/web/ws?"+q);
+  ws.binaryType="arraybuffer";
+  ws.onmessage=e=>{if(typeof e.data==="string"){if(JSON.parse(e.data).event==="clear")clearPlayback()}else play(new Uint8Array(e.data))};
+  ws.onclose=()=>{log("— call ended —");stop(true)};
+  ws.onopen=()=>{
+    const src=ctx.createMediaStreamSource(stream);proc=ctx.createScriptProcessor(4096,1,1);
+    proc.onaudioprocess=e=>{if(ws.readyState===1)ws.send(down(e.inputBuffer.getChannelData(0),ctx.sampleRate,8000).buffer)};
+    src.connect(proc);proc.connect(ctx.destination);log("— connected, wait for the greeting —")};
+  running=true;$("go").textContent="End call";$("go").className="stop"}
+function stop(fromClose){
+  if(proc)proc.disconnect();if(stream)stream.getTracks().forEach(t=>t.stop());
+  if(ws&&!fromClose&&ws.readyState===1)ws.close();clearPlayback();
+  running=false;$("go").textContent="Start call";$("go").className=""}
+$("go").onclick=()=>running?stop(false):start().catch(e=>log("Error: "+e.message));
+</script></body></html>"""
+
+
+@router.websocket("/web/ws")
+async def web_ws(ws: WebSocket):
+    # Imported here to avoid a circular import with server.py
+    from . import server as srv
+    from .script import SUPPORTED_LANGS, Lead
+    from .session import CallSession
+    from .speech import SarvamSTT
+
+    q = ws.query_params
+    if not _key_ok(q.get("key")):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    lang = q.get("lang") if q.get("lang") in SUPPORTED_LANGS else srv.SETTINGS.default_language
+    lead = Lead(
+        lead_id="web-test",
+        name=(q.get("name") or "")[:40] or None,
+        dealer=(q.get("dealer") or srv.SETTINGS.default_dealer)[:60],
+        model=(q.get("model") or "")[:40] or None,
+        language=lang,
+    )
+    stt = SarvamSTT(srv.SETTINGS.sarvam_api_key, srv.SETTINGS.stt_model, srv.SETTINGS.sample_rate)
+    session = CallSession(
+        srv.SETTINGS, lead, WebTransport(ws), stt, ws.app.state.tts, ws.app.state.llm, ws.app.state.sink,
+        call_sid=f"web-{secrets.token_hex(4)}",
+    )
+    srv._ACTIVE += 1
+    try:
+        result = await session.run()
+        log.info("web test call: %s score=%s fallback=%s", result.outcome.value, result.score, result.fallback_turns)
+    finally:
+        srv._ACTIVE -= 1
+        try:
+            await ws.close()
+        except Exception:
+            pass

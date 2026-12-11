@@ -1,0 +1,8 @@
+sarvamai>=0.1.50
+anthropic>=2.0
+fastapi>=0.110
+uvicorn[standard]>=0.29
+websockets>=12
+httpx>=0.27
+pytest
+pytest-asyncio

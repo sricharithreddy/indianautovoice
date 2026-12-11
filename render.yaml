@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: voiceq
+    runtime: docker
+    region: singapore   # Render has no Mumbai region; Singapore is the closest
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: VOICEQ_TALK_KEY
+        sync: false

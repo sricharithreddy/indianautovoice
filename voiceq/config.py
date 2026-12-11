@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+def _opt(name: str) -> str | None:
+    v = os.getenv(name, "").strip()
+    return v or None
+
+
+@dataclass(frozen=True)
+class Settings:
+    # --- credentials -------------------------------------------------------
+    sarvam_api_key: str | None = None
+    # The Anthropic SDK reads ANTHROPIC_API_KEY itself; we only check presence.
+    anthropic_key_present: bool = False
+
+    # --- models ------------------------------------------------------------
+    llm_model: str = "claude-haiku-5-5"
+    llm_timeout_s: float = 4.0  # past this, the rule-based fallback answers
+    stt_model: str = "saaras:v4"
+    tts_model: str = "bulbul:v3"
+    tts_speaker: str = "priya"  # a bulbul:v3 voice; v4-flash needs persona ids
+    agent_gender: str = "f"  # drives Hindi verb forms in the script ("rahi"/"raha")
+
+    # --- call behaviour ----------------------------------------------------
+    default_language: str = "hi-IN"
+    sample_rate: int = 8000  # Exotel default: 16-bit PCM, 8 kHz, mono
+    max_turns: int = 7  # customer turns before we wrap up politely
+    silence_timeout_s: float = 7.0
+    max_call_s: int = 150  # hard cap: a qualifying call should be ~1-2 min
+    default_dealer: str = "Autoprism dealership"
+
+    # --- Autoprism integration --------------------------------------------
+    # POST the finished CallResult here. If unset, results only go to disk.
+    webhook_url: str | None = None
+    webhook_token: str | None = None
+    # GET returns lead JSON, e.g. https://api.example.in/ai-calls/leads/{lead_id}
+    lead_url_template: str | None = None
+
+    # --- storage -----------------------------------------------------------
+    results_dir: str = "./results"
+    cache_dir: str = "./audio_cache"
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        return cls(
+            sarvam_api_key=_opt("SARVAM_API_KEY"),
+            anthropic_key_present=bool(_opt("ANTHROPIC_API_KEY")),
+            llm_model=os.getenv("VOICEQ_LLM_MODEL", cls.llm_model),
+            llm_timeout_s=float(os.getenv("VOICEQ_LLM_TIMEOUT_S", cls.llm_timeout_s)),
+            stt_model=os.getenv("VOICEQ_STT_MODEL", cls.stt_model),
+            tts_model=os.getenv("VOICEQ_TTS_MODEL", cls.tts_model),
+            tts_speaker=os.getenv("VOICEQ_TTS_SPEAKER", cls.tts_speaker),
+            agent_gender=os.getenv("VOICEQ_AGENT_GENDER", cls.agent_gender),
+            default_language=os.getenv("VOICEQ_DEFAULT_LANGUAGE", cls.default_language),
+            sample_rate=int(os.getenv("VOICEQ_SAMPLE_RATE", cls.sample_rate)),
+            max_turns=int(os.getenv("VOICEQ_MAX_TURNS", cls.max_turns)),
+            silence_timeout_s=float(os.getenv("VOICEQ_SILENCE_TIMEOUT_S", cls.silence_timeout_s)),
+            max_call_s=int(os.getenv("VOICEQ_MAX_CALL_S", cls.max_call_s)),
+            default_dealer=os.getenv("VOICEQ_DEFAULT_DEALER", cls.default_dealer),
+            webhook_url=_opt("AUTOPRISM_WEBHOOK_URL"),
+            webhook_token=_opt("AUTOPRISM_WEBHOOK_TOKEN"),
+            lead_url_template=_opt("AUTOPRISM_LEAD_URL"),
+            results_dir=os.getenv("VOICEQ_RESULTS_DIR", cls.results_dir),
+            cache_dir=os.getenv("VOICEQ_CACHE_DIR", cls.cache_dir),
+        )

@@ -1,0 +1,126 @@
+import asyncio
+
+from tests.conftest import FakeLLM, FakeSTT, FakeTransport, FakeTTS, MemorySink
+from voiceq.schema import Outcome
+from voiceq.session import CallSession
+
+
+def say(text, end=False, **slots):
+    return {"say": text, "end_call": end, "slots": slots, "lang": "hi-IN"}
+
+
+def make(settings, lead, llm, tts=None, stt=None):
+    tr, sink = FakeTransport(), MemorySink()
+    stt = stt or FakeSTT()
+    tts = tts or FakeTTS()
+    return CallSession(settings, lead, tr, stt, tts, llm, sink, call_sid="CA1"), tr, stt, tts, sink
+
+
+async def customer(stt, tts, replies, delay=0.25):
+    """Says each reply after the bot finishes speaking its previous line."""
+    for r in replies:
+        await tts.spoken_q.get()
+        await asyncio.sleep(delay)
+        stt.push("transcript", r)
+
+
+async def test_full_call_hot_lead(settings, lead):
+    llm = FakeLLM([
+        say("कब तक?", wants_car="yes"),
+        say("test drive?", timeline_days=5),
+        say("धन्यवाद", end=True, test_drive="yes", payment_mode="loan"),
+    ])
+    s, tr, stt, tts, sink = make(settings, lead, llm)
+    cust = asyncio.create_task(customer(stt, tts, ["haan", "is hafte", "haan, loan se"]))
+    result = await asyncio.wait_for(s.run(), 15)
+    await cust
+    assert result.outcome == Outcome.INTERESTED_HOT and result.score >= 90
+    assert result.ai_complete and result.fallback_turns == 0
+    assert sink.results == [result]
+    assert [t["role"] for t in result.transcript] == ["bot", "customer", "bot", "customer", "bot", "customer", "bot"]
+    assert tr.sent and result.usage["tts_chars"] > 0 and result.usage["est_cost_inr"] > 0
+    assert stt.closed
+
+
+async def test_call_survives_llm_outage(settings, lead):
+    s, tr, stt, tts, sink = make(settings, lead, FakeLLM([RuntimeError("x")] * 2))
+    cust = asyncio.create_task(customer(stt, tts, ["haan boliye", "haan lena hai", "is hafte", "haan", "loan"]))
+    result = await asyncio.wait_for(s.run(), 15)
+    await cust
+    assert result.outcome in (Outcome.INTERESTED_HOT, Outcome.INTERESTED_WARM)
+    assert result.fallback_turns == result.customer_turns and not result.ai_complete
+
+
+async def test_not_interested_ends_quickly(settings, lead):
+    llm = FakeLLM([say("कोई बात नहीं, धन्यवाद", end=True, wants_car="no", not_interested_reason="bought elsewhere")])
+    s, tr, stt, tts, sink = make(settings, lead, llm)
+    cust = asyncio.create_task(customer(stt, tts, ["nahi, le li"]))
+    result = await asyncio.wait_for(s.run(), 15)
+    await cust
+    assert result.outcome == Outcome.NOT_INTERESTED and result.score == 0
+    assert "bought elsewhere" in result.summary
+
+
+async def test_silence_twice_is_no_response(settings, lead):
+    s, tr, stt, tts, sink = make(settings, lead, FakeLLM([]))
+    result = await asyncio.wait_for(s.run(), 15)
+    assert result.outcome == Outcome.NO_RESPONSE
+    assert len(tts.spoken) == 2  # greeting + one "can you hear me?"
+
+
+async def test_barge_in_clears_audio_and_keeps_listening(settings, lead):
+    llm = FakeLLM([say("धन्यवाद", end=True, wants_car="no")])
+    tts = FakeTTS(seconds=3.0)  # long greeting so there is something to interrupt
+    s, tr, stt, _, sink = make(settings, lead, llm, tts=tts)
+
+    async def interrupt():
+        await tts.spoken_q.get()
+        await asyncio.sleep(0.5)
+        stt.push("speech_start")
+        await asyncio.sleep(0.1)
+        stt.push("transcript", "nahi chahiye")
+
+    t = asyncio.create_task(interrupt())
+    result = await asyncio.wait_for(s.run(), 15)
+    await t
+    assert tr.clears == 1
+    assert result.outcome == Outcome.NOT_INTERESTED
+    # the 3 s greeting was cut short: well under 3 s of audio had been sent when we cleared
+    assert tr.sent_at_clear < 3.0 * 16000 * 0.5
+
+
+async def test_hangup_mid_call_still_reports(settings, lead):
+    llm = FakeLLM([say("कब तक?", wants_car="yes", timeline_days=40)])
+    s, tr, stt, tts, sink = make(settings, lead, llm)
+
+    async def script():
+        await tts.spoken_q.get()
+        await asyncio.sleep(0.25)
+        stt.push("transcript", "haan")
+        await tts.spoken_q.get()
+        await asyncio.sleep(0.25)
+        tr.hangup()
+
+    t = asyncio.create_task(script())
+    result = await asyncio.wait_for(s.run(), 15)
+    await t
+    assert result.outcome == Outcome.INTERESTED_LATER  # what we learned before they hung up is kept
+    assert len(sink.results) == 1
+
+
+async def test_crash_before_any_data_is_no_ai_response(settings, lead):
+    s, tr, stt, tts, sink = make(settings, lead, None, stt=FakeSTT(fail_start=True))
+    result = await asyncio.wait_for(s.run(), 15)
+    assert result.outcome == Outcome.NO_AI_RESPONSE and result.score == 0 and not result.ai_complete
+    assert sink.results == [result]  # Autoprism is told, so it can fall back to its own rules
+
+
+async def test_sink_failure_does_not_crash_the_call(settings, lead):
+    class BrokenSink:
+        async def publish(self, r):
+            raise RuntimeError("disk full")
+
+    s, tr, stt, tts, _ = make(settings, lead, FakeLLM([]))
+    s.sink = BrokenSink()
+    result = await asyncio.wait_for(s.run(), 15)
+    assert result.outcome == Outcome.NO_RESPONSE

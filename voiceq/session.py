@@ -1,0 +1,208 @@
+"""One phone call, start to finish."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from typing import AsyncIterator, Protocol
+
+from .audio import chunk_pcm, seconds
+from .brain import Brain
+from .config import Settings
+from .llm import LLM
+from .outcome import derive_outcome, score, summarize
+from .schema import CallResult, Outcome
+from .script import Lead
+from .speech import STT, TTS
+
+log = logging.getLogger("voiceq.session")
+
+# Sarvam pay-as-you-go list prices, Rs. Used only for the per-call estimate in the result.
+RS_PER_TTS_CHAR = 3.0 / 1000
+RS_PER_STT_MINUTE = 0.49
+LEAD_SECONDS_AHEAD = 0.6  # how far ahead of real time we let audio run before pacing
+
+
+class Transport(Protocol):
+    async def send_audio(self, pcm: bytes) -> None: ...
+    async def clear(self) -> None: ...  # drop audio already queued on the phone line
+    def frames(self) -> AsyncIterator[bytes]: ...  # caller audio; ends when the call ends
+
+
+class ResultSink(Protocol):
+    async def publish(self, result: CallResult) -> None: ...
+
+
+class CallSession:
+    def __init__(
+        self,
+        settings: Settings,
+        lead: Lead,
+        transport: Transport,
+        stt: STT,
+        tts: TTS,
+        llm: LLM | None,
+        sink: ResultSink,
+        *,
+        call_sid: str | None = None,
+    ):
+        self.s = settings
+        self.lead = lead
+        self.transport = transport
+        self.stt = stt
+        self.tts = tts
+        self.sink = sink
+        self.call_sid = call_sid
+        self.brain = Brain(
+            lead, llm, gender=settings.agent_gender, max_turns=settings.max_turns, llm_timeout_s=settings.llm_timeout_s
+        )
+        self._events: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+        self._speaking = False
+        self._barge = asyncio.Event()
+        self._tasks: list[asyncio.Task] = []
+        self._tts_chars = 0
+        self._stt_bytes = 0
+        self._crashed = False
+        self._t0 = time.time()
+
+    # ------------------------------------------------------------------ public
+    async def run(self) -> CallResult:
+        try:
+            await asyncio.wait_for(self._converse(), timeout=self.s.max_call_s)
+        except asyncio.TimeoutError:
+            log.info("call %s hit max duration", self.call_sid)
+        except Exception:
+            self._crashed = True
+            log.exception("call %s crashed", self.call_sid)
+        finally:
+            for t in self._tasks:
+                t.cancel()
+            with contextlib.suppress(Exception):
+                await self.stt.close()
+        result = self._build_result()
+        try:
+            await self.sink.publish(result)
+        except Exception:
+            log.exception("publishing result failed for call %s", self.call_sid)
+        return result
+
+    # ----------------------------------------------------------------- the call
+    async def _converse(self) -> None:
+        await self.stt.start(self.lead.language)
+        self._tasks = [asyncio.create_task(self._pump_audio()), asyncio.create_task(self._pump_stt())]
+
+        await self._speak(self.brain.open())
+        silences = 0
+        while True:
+            text = await self._listen()
+            if text is None:  # hung up
+                return
+            if text == "":  # silence
+                silences += 1
+                if silences >= 2:
+                    return
+                await self._speak(self.brain.reprompt())
+                continue
+            silences = 0
+            turn = await self.brain.handle(text)
+            await self._speak(turn.say, turn.lang)
+            if turn.end_call:
+                return
+
+    async def _listen(self) -> str | None:
+        """Next thing the customer said. '' = silence timeout, None = line closed."""
+        parts: list[str] = []
+        deadline = self.s.silence_timeout_s
+        while True:
+            try:
+                kind, text = await asyncio.wait_for(self._events.get(), timeout=deadline)
+            except asyncio.TimeoutError:
+                return " ".join(parts) if parts else ""
+            if kind == "hangup":
+                return " ".join(parts) if parts else None
+            if kind == "transcript":
+                parts.append(text)
+                deadline = 0.35  # brief wait in case the STT splits one sentence into two
+            elif kind == "speech_start" and parts:
+                deadline = max(deadline, 1.5)  # they are still talking
+
+    # --------------------------------------------------------------- speaking
+    async def _speak(self, text: str, language: str | None = None) -> None:
+        """Play `text`; stop immediately if the customer starts talking over it."""
+        lang = language or self.brain.lang
+        self._tts_chars += len(text)
+        self._barge.clear()
+        self._speaking = True
+        player = asyncio.create_task(self._play(text, lang))
+        barge = asyncio.create_task(self._barge.wait())
+        try:
+            await asyncio.wait({player, barge}, return_when=asyncio.FIRST_COMPLETED)
+            if not player.done():
+                player.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await player
+                await self.transport.clear()
+                log.info("barge-in on call %s", self.call_sid)
+            elif (exc := player.exception()) is not None:
+                log.error("TTS failed on call %s: %s", self.call_sid, exc)
+        finally:
+            barge.cancel()
+            self._speaking = False
+
+    async def _play(self, text: str, lang: str) -> None:
+        loop = asyncio.get_running_loop()
+        play_end = loop.time()  # when everything sent so far will have finished playing
+        rate = self.s.sample_rate
+        async for pcm in self.tts.synth(text, lang):
+            for piece in chunk_pcm(pcm):
+                await self.transport.send_audio(piece)
+                play_end = max(play_end, loop.time()) + seconds(len(piece), rate)
+                ahead = play_end - loop.time()
+                if ahead > LEAD_SECONDS_AHEAD:
+                    await asyncio.sleep(ahead - LEAD_SECONDS_AHEAD)
+        # Wait for the tail to play out so the next listen window starts when the bot has finished.
+        await asyncio.sleep(max(0.0, play_end - loop.time()))
+
+    # --------------------------------------------------------------- pumps
+    async def _pump_audio(self) -> None:
+        try:
+            async for pcm in self.transport.frames():
+                self._stt_bytes += len(pcm)
+                await self.stt.feed(pcm)
+        finally:
+            await self._events.put(("hangup", ""))
+
+    async def _pump_stt(self) -> None:
+        async for kind, text in self.stt.events():
+            if kind == "speech_start" and self._speaking:
+                self._barge.set()
+            await self._events.put((kind, text))
+
+    # --------------------------------------------------------------- result
+    def _build_result(self) -> CallResult:
+        b = self.brain
+        outcome = derive_outcome(b.slots, customer_turns=b.customer_turns)
+        if self._crashed and b.customer_turns == 0:
+            outcome = Outcome.NO_AI_RESPONSE  # we broke before learning anything; Autoprism falls back to its own rules
+        stt_s = seconds(self._stt_bytes, self.s.sample_rate)
+        return CallResult(
+            lead_id=self.lead.lead_id,
+            call_sid=self.call_sid,
+            outcome=outcome,
+            score=score(b.slots, outcome) if outcome != Outcome.NO_AI_RESPONSE else 0,
+            slots=b.slots,
+            language=b.lang,
+            summary=summarize(b.slots, outcome) if outcome != Outcome.NO_AI_RESPONSE else "AI call failed; no data.",
+            transcript=b.transcript,
+            started_at=self._t0,
+            duration_s=round(time.time() - self._t0, 1),
+            customer_turns=b.customer_turns,
+            fallback_turns=b.fallback_turns,
+            ai_complete=(b.fallback_turns == 0 and not self._crashed),
+            usage={
+                "tts_chars": self._tts_chars,
+                "stt_seconds": round(stt_s, 1),
+                "est_cost_inr": round(self._tts_chars * RS_PER_TTS_CHAR + stt_s / 60 * RS_PER_STT_MINUTE, 2),
+            },
+        )
