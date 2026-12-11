@@ -33,9 +33,12 @@ def _key_ok(given: str | None) -> bool:
 
 
 def web_rate() -> int:
-    """Bulbul v3's native rate is 24 kHz. Phone calls are 8 kHz, which sounds harsh next to it,
-    so the browser test plays full quality to judge the voice itself."""
-    return int(os.getenv("VOICEQ_WEB_RATE", "24000"))
+    """Default audio rate for the browser test: 8 kHz, what a real phone call carries.
+    The page can pick 16/22/24 kHz per call to compare."""
+    return int(os.getenv("VOICEQ_WEB_RATE", "8000"))
+
+
+RATES = (8000, 16000, 22050, 24000)  # what Bulbul's streaming API accepts
 
 
 class WebTransport:
@@ -65,6 +68,31 @@ class WebTransport:
     async def notify(self, who: str, text: str) -> None:
         """Show what was heard / said on the test page, so you can tell whether your voice was caught."""
         await self._ws.send_text(json.dumps({"event": "log", "who": who, "text": text}))
+
+
+def _num(q, key: str, lo: float, hi: float) -> float | None:
+    try:
+        v = float(q.get(key, ""))
+    except ValueError:
+        return None
+    return v if lo <= v <= hi else None
+
+
+def _test_overrides(q, st) -> dict:
+    """Settings the test page may change for one call. Everything is range-checked; unknown values are ignored."""
+    out: dict = {}
+    if (v := _num(q, "pace", 0.8, 1.3)) is not None:
+        out["tts_pace"] = v
+    if q.get("vary") in ("on", "off"):
+        out["tts_pace_jitter"] = st.tts_pace_jitter or 0.03 if q.get("vary") == "on" else 0.0
+    if q.get("fillers") in ("on", "off"):
+        out["filler_after_s"] = (st.filler_after_s or 0.8) if q.get("fillers") == "on" else 0.0
+    if q.get("emotion") in ("on", "off"):
+        out["emotion_on"] = q.get("emotion") == "on"
+    if (v := _num(q, "wait", 0.0, 1.0)) is not None:  # extra wait before replying, on top of the learned one
+        out["endpoint_min_s"] = max(st.endpoint_min_s, v)
+        out["endpoint_start_s"] = max(st.endpoint_start_s, v)
+    return out
 
 
 @router.get("/llmcheck")
@@ -126,7 +154,15 @@ button.stop{background:#b3261e}
 <select id="lang"><option value="hi-IN">Hindi / Hinglish</option><option value="en-IN">English</option>
 <option value="te-IN">Telugu</option><option value="ta-IN">Tamil</option><option value="kn-IN">Kannada</option></select>
 <label>Voice</label><select id="voice">__VOICES__</select>
-<label>Sound</label><select id="sound"><option value="phone">Phone line (like a real call)</option><option value="clear">Clear (no phone filter)</option></select>
+<details open><summary style="margin-top:12px;font-weight:600">Test settings</summary>
+<label>Audio quality</label><select id="rate"><option value="8000" selected>8 kHz (normal phone call)</option><option value="16000">16 kHz (HD phone call)</option><option value="22050">22 kHz</option><option value="24000">24 kHz (full quality)</option></select>
+<label>Phone-line filter</label><select id="sound"><option value="phone">On</option><option value="clear">Off</option></select>
+<label>Speed</label><select id="pace"><option value="0.9">0.90 (slow)</option><option value="0.95">0.95</option><option value="1.0">1.00</option><option value="1.05" selected>1.05 (default)</option><option value="1.1">1.10</option><option value="1.15">1.15 (fast)</option></select>
+<label>Speed varies line to line</label><select id="vary"><option value="on">On</option><option value="off">Off</option></select>
+<label>Fillers when slow ("जी,", "हम्म,")</label><select id="fillers"><option value="on">On</option><option value="off">Off</option></select>
+<label>Mood changes voice</label><select id="emotion"><option value="on">On</option><option value="off">Off</option></select>
+<label>Extra wait before replying</label><select id="wait"><option value="0" selected>None (learned)</option><option value="0.3">At least 0.3 s</option><option value="0.6">At least 0.6 s</option><option value="1.0">At least 1.0 s</option></select>
+</details>
 <button id="go">Start call</button>
 <div class="note">Use earphones, otherwise the bot hears itself. Reply as a real customer would: busy, interested, not interested, or ask "are you a robot?"</div>
 <div id="meter" style="font:12px monospace;margin:6px 0">mic level: —</div>
@@ -140,7 +176,7 @@ function down(buf,from,to){ // average-downsample float32 -> int16 at 8 kHz
   for(let i=0;i<n;i++){let s=0,c=0;for(let j=Math.floor(i*r);j<Math.floor((i+1)*r)&&j<buf.length;j++){s+=buf[j];c++}
     const v=Math.max(-1,Math.min(1,s/(c||1)));out[i]=v<0?v*32768:v*32767}
   return out}
-let fx=null,usePhone=true;
+let fx=null,usePhone=true,outRate=__RATE__;
 function phoneIn(){
   if(fx)return fx;
   // Make the bot sound like it is on a phone line: 300-3400 Hz band, slight mid boost, compression. No added noise: fake static sounds artificial.
@@ -153,7 +189,7 @@ function phoneIn(){
   fx=hp;return fx}
 function play(pcm){
   const i16=new Int16Array(pcm.buffer,pcm.byteOffset,pcm.byteLength>>1);
-  const b=ctx.createBuffer(1,i16.length,__RATE__),d=b.getChannelData(0);
+  const b=ctx.createBuffer(1,i16.length,outRate),d=b.getChannelData(0);
   for(let i=0;i<i16.length;i++)d[i]=i16[i]/32768;
   const s=ctx.createBufferSource();s.buffer=b;s.connect(usePhone?phoneIn():ctx.destination);
   playAt=Math.max(playAt,ctx.currentTime+0.05);s.start(playAt);playAt+=b.duration;
@@ -162,7 +198,7 @@ function clearPlayback(){sources.forEach(s=>{try{s.stop()}catch(e){}});sources=[
 async function start(){
   ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
   stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
-  const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value,voice:$("voice").value,sound:$("sound").value});usePhone=$("sound").value!=="clear";
+  const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value,voice:$("voice").value,sound:$("sound").value,rate:$("rate").value,pace:$("pace").value,vary:$("vary").value,fillers:$("fillers").value,emotion:$("emotion").value,wait:$("wait").value});usePhone=$("sound").value!=="clear";outRate=+$("rate").value;
   ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/web/ws?"+q);
   ws.binaryType="arraybuffer";
   ws.onmessage=e=>{if(typeof e.data==="string"){const m=JSON.parse(e.data);if(m.event==="clear")clearPlayback();else if(m.event==="log")log((m.who==="you"?"YOU HEARD AS: ":m.who==="bot"?"BOT: ":"")+m.text)}else play(new Uint8Array(e.data))};
@@ -205,11 +241,13 @@ async def web_ws(ws: WebSocket):
     voice = q.get("voice")
     if voice in VOICES and settings.tts_model == "bulbul:v4-flash":  # persona ids only exist on v4-flash
         settings = dataclasses.replace(settings, tts_speaker=voice, agent_gender=VOICES[voice][1])
+    settings = dataclasses.replace(settings, **_test_overrides(q, settings))
+    rate = int(q.get("rate")) if q.get("rate", "").isdigit() and int(q.get("rate")) in RATES else web_rate()
     stt = SarvamSTT(settings.sarvam_api_key, settings.stt_model, settings.sample_rate)
-    tts = ws.app.state.make_tts(settings.tts_speaker)
-    asyncio.create_task(tts.prewarm(lead.language, web_rate()))
+    tts = ws.app.state.make_tts(settings)
+    asyncio.create_task(tts.prewarm(lead.language, rate))
     session = CallSession(
-        settings, lead, WebTransport(ws, web_rate()), stt, tts, ws.app.state.llm, ws.app.state.sink,
+        settings, lead, WebTransport(ws, rate), stt, tts, ws.app.state.llm, ws.app.state.sink,
         call_sid=f"web-{secrets.token_hex(4)}",
     )
     srv._ACTIVE += 1

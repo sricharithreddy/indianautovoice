@@ -58,7 +58,8 @@ def test_page_plays_at_the_servers_rate(monkeypatch):
     monkeypatch.setenv("VOICEQ_WEB_RATE", "24000")
     app = FastAPI(); app.include_router(router)
     html = TestClient(app).get("/talk?key=k").text
-    assert "createBuffer(1,i16.length,24000)" in html and "__RATE__" not in html
+    assert "outRate=24000" in html and "createBuffer(1,i16.length,outRate)" in html and "__RATE__" not in html
+    assert '<option value="8000" selected>' in html  # 8 kHz phone audio is the default choice
 
 
 def test_llmcheck_reports_error(monkeypatch):
@@ -90,3 +91,14 @@ def test_page_lists_voices(monkeypatch):
     body = TestClient(app).get("/talk?key=k").text
     assert 'id="voice"' in body and "simran_enhi_customer" in body and "__VOICES__" not in body
     assert 'value="aparna_hi_customer" selected' in body
+
+
+def test_test_overrides_are_range_checked():
+    from voiceq.config import Settings
+    from voiceq.webtalk import _test_overrides
+
+    st = Settings()
+    o = _test_overrides({"pace": "1.1", "vary": "off", "fillers": "off", "emotion": "off", "wait": "0.6"}, st)
+    assert o["tts_pace"] == 1.1 and o["tts_pace_jitter"] == 0.0 and o["filler_after_s"] == 0.0
+    assert o["emotion_on"] is False and o["endpoint_min_s"] == 0.6
+    assert _test_overrides({"pace": "9", "wait": "abc", "fillers": "maybe"}, st) == {}

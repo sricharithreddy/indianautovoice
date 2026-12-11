@@ -31,23 +31,16 @@ SETTINGS = Settings.from_env()
 _ACTIVE = 0
 
 
-def make_tts(speaker: str | None = None) -> CachedTTS:
+def make_tts(settings: Settings | None = None) -> CachedTTS:
     """A fresh TTS per call: it owns one long-lived Sarvam socket, so it must not be shared."""
-    speaker = speaker or SETTINGS.tts_speaker
+    st = settings or SETTINGS
     return CachedTTS(
-        SarvamTTS(
-            SETTINGS.sarvam_api_key,
-            SETTINGS.tts_model,
-            speaker,
-            SETTINGS.sample_rate,
-            SETTINGS.tts_pace,
-            pace_jitter=SETTINGS.tts_pace_jitter,
-        ),
-        SETTINGS.cache_dir,
-        speaker,
-        SETTINGS.tts_model,
-        SETTINGS.sample_rate,
-        SETTINGS.tts_pace,
+        SarvamTTS(st.sarvam_api_key, st.tts_model, st.tts_speaker, st.sample_rate, st.tts_pace, pace_jitter=st.tts_pace_jitter),
+        st.cache_dir,
+        st.tts_speaker,
+        st.tts_model,
+        st.sample_rate,
+        st.tts_pace,
     )
 
 

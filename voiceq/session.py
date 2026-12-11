@@ -277,7 +277,7 @@ class CallSession:
         self._tts_chars += len(text)
         self._barge.clear()
         self._speaking = True
-        player = asyncio.create_task(self._play(text, lang, emotion))
+        player = asyncio.create_task(self._play(text, lang, emotion if self.s.emotion_on else None))
         barge = asyncio.create_task(self._barge.wait())
         try:
             await asyncio.wait({player, barge}, return_when=asyncio.FIRST_COMPLETED)

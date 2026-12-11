@@ -22,6 +22,7 @@ class Settings:
     stt_model: str = "saaras:v4"
     tts_model: str = "bulbul:v4-flash"
     tts_speaker: str = "aparna_hi_customer"  # v4-flash persona id (v3 names like "priya" fail on v4-flash)
+    emotion_on: bool = True  # let the customer's mood change the voice's pace/pitch
     tts_pace_jitter: float = 0.03  # vary each line's speed by up to ±3%, like a person
     tts_pace: float = 1.05  # 1.0 = default; Sarvam: start at 1.0 for conversation, intelligibility drops above ~1.15
     agent_gender: str = "f"  # drives Hindi verb forms in the script ("rahi"/"raha")
@@ -73,6 +74,7 @@ class Settings:
             tts_speaker=os.getenv("VOICEQ_TTS_SPEAKER", cls.tts_speaker),
             primary_gate=os.getenv("VOICEQ_PRIMARY_GATE", "off").lower() in ("on", "1", "true"),
             gate_ratio=float(os.getenv("VOICEQ_GATE_RATIO", cls.gate_ratio)),
+            emotion_on=os.getenv("VOICEQ_EMOTION", "on").lower() not in ("off", "0", "false"),
             tts_pace_jitter=float(os.getenv("VOICEQ_TTS_PACE_JITTER", cls.tts_pace_jitter)),
             tts_pace=float(os.getenv("VOICEQ_TTS_PACE", cls.tts_pace)),
             agent_gender=os.getenv("VOICEQ_AGENT_GENDER", cls.agent_gender),
