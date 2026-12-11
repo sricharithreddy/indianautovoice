@@ -7,7 +7,7 @@ import logging
 import time
 from typing import AsyncIterator, Protocol
 
-from .audio import chunk_pcm, seconds
+from .audio import PrimarySpeakerGate, chunk_pcm, seconds
 from .brain import Brain
 from .config import Settings
 from .llm import LLM
@@ -62,6 +62,7 @@ class CallSession:
         self._barge = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self._tts_chars = 0
+        self.gate = PrimarySpeakerGate(settings.gate_ratio, settings.primary_gate)
         self._stt_bytes = 0
         self._crashed = False
         self._t0 = time.time()
@@ -169,7 +170,7 @@ class CallSession:
         try:
             async for pcm in self.transport.frames():
                 self._stt_bytes += len(pcm)
-                await self.stt.feed(pcm)
+                await self.stt.feed(self.gate.process(pcm))
         finally:
             await self._events.put(("hangup", ""))
 
@@ -211,6 +212,7 @@ class CallSession:
             ai_complete=(b.fallback_turns == 0 and not self._crashed),
             usage={
                 "tts_chars": self._tts_chars,
+                "gated_frames": self.gate.muted_frames,
                 "stt_seconds": round(stt_s, 1),
                 "est_cost_inr": round(self._tts_chars * RS_PER_TTS_CHAR + stt_s / 60 * RS_PER_STT_MINUTE, 2),
             },

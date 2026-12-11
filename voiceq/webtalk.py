@@ -124,7 +124,7 @@ function play(pcm){
 function clearPlayback(){sources.forEach(s=>{try{s.stop()}catch(e){}});sources=[];playAt=0}
 async function start(){
   ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
-  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,channelCount:1}});
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:false,channelCount:1}});
   const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value});
   ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/web/ws?"+q);
   ws.binaryType="arraybuffer";

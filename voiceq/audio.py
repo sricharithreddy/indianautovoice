@@ -31,3 +31,61 @@ def chunk_pcm(pcm: bytes, size: int = FRAME_BYTES * 10):
 
 def seconds(pcm_bytes: int, sample_rate: int = 8000) -> float:
     return pcm_bytes / (2 * sample_rate)
+
+
+class PrimarySpeakerGate:
+    """Free 'main voice only' filter based on loudness.
+
+    The caller holds the phone to their mouth, so their voice is much louder than a TV or a person across
+    the room. We learn the caller's usual level and mute speech-like audio that is far quieter than it, so
+    the speech-to-text never hears it. Limits: it cannot remove a background voice that is as loud as the
+    caller, and the first sounds of a call are used to learn the level, so they always pass.
+    """
+
+    FRAME = 160  # 20 ms at 8 kHz
+    MIN_SPEECH_RMS = 350.0  # below this it is room noise, not speech; passed through untouched
+    HANGOVER_FRAMES = 12  # 240 ms: keep the gate open after the caller's last loud frame (word tails)
+
+    def __init__(self, ratio: float = 0.35, enabled: bool = True):
+        self.ratio = ratio
+        self.enabled = enabled
+        self.level = 0.0  # caller's typical speech RMS; 0 = not learned yet
+        self._hang = 0
+        self.muted_frames = 0
+        self.total_frames = 0
+
+    def process(self, pcm: bytes) -> bytes:
+        if not self.enabled or len(pcm) < 2:
+            return pcm
+        out = bytearray()
+        step = self.FRAME * 2
+        for i in range(0, len(pcm), step):
+            frame = pcm[i : i + step]
+            out += frame if self._keep(frame) else b"\x00" * len(frame)
+        return bytes(out)
+
+    def _keep(self, frame: bytes) -> bool:
+        n = len(frame) // 2
+        if n == 0:
+            return True
+        samples = struct.unpack(f"<{n}h", frame[: n * 2])
+        rms = (sum(x * x for x in samples) / n) ** 0.5
+        self.total_frames += 1
+        if rms < self.MIN_SPEECH_RMS:
+            self.level *= 0.9995  # slow drift down so a caller who moves the phone away is not gated out
+            return True
+        if self.level == 0.0:
+            self.level = rms
+            self._hang = self.HANGOVER_FRAMES
+            return True
+        if rms >= self.level * 0.5:  # follows the louder voice only; quiet background never drags it down
+            self.level += 0.08 * (rms - self.level)
+        self.level = max(self.level * 0.9995, self.MIN_SPEECH_RMS)
+        if rms >= self.level * self.ratio:
+            self._hang = self.HANGOVER_FRAMES
+            return True
+        if self._hang > 0 and rms >= self.level * self.ratio * 0.6:
+            self._hang -= 1
+            return True
+        self.muted_frames += 1
+        return False
