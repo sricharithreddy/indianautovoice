@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import contextlib
 import logging
 import time
@@ -62,6 +63,7 @@ class CallSession:
         self._barge = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self._tts_chars = 0
+        self._last_filler: str | None = None
         self.gate = PrimarySpeakerGate(settings.gate_ratio, settings.primary_gate)
         self._stt_bytes = 0
         self._crashed = False
@@ -107,12 +109,40 @@ class CallSession:
                 await self._speak(self.brain.reprompt())
                 continue
             silences = 0
-            turn = await self.brain.handle(text)
+            turn = await self._think(text)
             if not turn.used_llm and self.brain.last_llm_error:
                 await self._notify("sys", f"CLAUDE NOT ANSWERING ({self.brain.last_llm_error}); using basic keyword rules")
             await self._speak(turn.say, turn.lang, turn.emotion)
             if turn.end_call:
                 return
+
+    # Short acknowledgements a person makes while working out what to say. Played only when the reply is slow,
+    # so the line never goes dead; never the same one twice in a row.
+    FILLERS = {
+        "hi-IN": ["जी,", "अच्छा,", "हम्म,", "जी जी,", "अच्छा अच्छा,", "ओके,"],
+        "en-IN": ["Right,", "Okay,", "Hmm,", "Got it,"],
+    }
+
+    async def _think(self, text: str):
+        """Get the reply; if it is slow, say a natural 'जी,' / 'अच्छा,' first, like a person thinking."""
+        t0 = asyncio.get_running_loop().time()
+        task = asyncio.create_task(self.brain.handle(text))
+        lang = getattr(self.brain, "lang", self.lead.language)
+        options = self.FILLERS.get(lang)
+        filler = None
+        if self.s.filler_after_s > 0 and options:
+            done, _ = await asyncio.wait({task}, timeout=self.s.filler_after_s)
+            if not done:
+                choices = [f for f in options if f != self._last_filler] or options
+                filler = random.choice(choices)
+                self._last_filler = filler
+                await self._speak(filler, lang, "warm")
+        turn = await task
+        took = asyncio.get_running_loop().time() - t0
+        await self._notify("sys", f"(reply took {took:.1f}s{' via Claude' if turn.used_llm else ''})")
+        if filler:
+            turn.say = strip_leading_ack(turn.say, filler)
+        return turn
 
     async def _listen(self) -> str | None:
         """Next thing the customer said. '' = silence timeout, None = line closed."""
@@ -232,3 +262,21 @@ class CallSession:
                 "est_cost_inr": round(self._tts_chars * RS_PER_TTS_CHAR + stt_s / 60 * RS_PER_STT_MINUTE, 2),
             },
         )
+
+
+_ACKS = ("जी", "अच्छा", "हम्म", "ओके", "ठीक है", "समझ गई", "समझ गया", "right", "okay", "ok", "hmm", "got it", "sure")
+
+
+def strip_leading_ack(say: str, filler: str) -> str:
+    """After a filler, drop the reply's own opening acknowledgement ('जी,' then 'जी, ...' sounds robotic)."""
+    s = say.lstrip()
+    low = s.lower()
+    for ack in sorted(_ACKS, key=len, reverse=True):
+        if low.startswith(ack):
+            rest = s[len(ack):]
+            if not rest or rest[0] in " ,।.!?-":
+                rest = rest.lstrip(" ,।.!?-")
+                if rest:
+                    return rest
+            break
+    return say
