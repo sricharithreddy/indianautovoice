@@ -76,6 +76,8 @@ class Brain:
         self.gender = gender
         self.max_turns = max_turns
         self.llm_timeout_s = llm_timeout_s
+        self._skip: set[str] = set()  # questions we gave up on (rules fallback)
+        self._reasked: set[str] = set()
         self.slots = Slots()
         self.lang = lead.language
         self.customer_turns = 0
@@ -153,7 +155,16 @@ class Brain:
         if self._last_used_llm:
             # The LLM was driving, so our stored "last question" is stale. Rebuild it from the slots.
             self._asked = next((k for k in rules._ORDER if getattr(self.slots, k) is None), "wants_car")
-        _, say, end, self._asked = rules.rule_turn(text, self.slots, lang, self._asked)
+        prev = self._asked
+        _, say, end, self._asked = rules.rule_turn(text, self.slots, lang, prev, self._skip)
+        if not end and self._asked is not None and self._asked == prev:
+            # Same question again: the answer was not understood. Apologise once, then move on for good.
+            if prev in self._reasked:
+                self._skip.add(prev)
+                _, say, end, self._asked = rules.rule_turn(text, self.slots, lang, None, self._skip)
+            else:
+                self._reasked.add(prev)
+                say = ("Sorry, could you say that again? " if lang == "en-IN" else "माफ़ कीजिए, दोबारा बताइए। ") + say
         self._last_used_llm = False
         return Turn(say, end, lang, False)
 

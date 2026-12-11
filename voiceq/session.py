@@ -101,6 +101,7 @@ class CallSession:
                 return
             if text == "":  # silence
                 silences += 1
+                await self._notify("sys", "(heard nothing from your mic)")
                 if silences >= 2:
                     return
                 await self._speak(self.brain.reprompt())
@@ -129,8 +130,15 @@ class CallSession:
                 deadline = max(deadline, 1.5)  # they are still talking
 
     # --------------------------------------------------------------- speaking
+    async def _notify(self, who: str, text: str) -> None:
+        fn = getattr(self.transport, "notify", None)
+        if fn:
+            with contextlib.suppress(Exception):
+                await fn(who, text)
+
     async def _speak(self, text: str, language: str | None = None, emotion: str | None = None) -> None:
         """Play `text`; stop immediately if the customer starts talking over it."""
+        await self._notify("bot", text)
         lang = language or self.brain.lang
         self._tts_chars += len(text)
         self._barge.clear()
@@ -176,6 +184,11 @@ class CallSession:
 
     async def _pump_stt(self) -> None:
         async for kind, text in self.stt.events():
+            if kind == "transcript":
+                await self._notify("you", text)
+            elif kind == "stt_error":
+                await self._notify("sys", f"SPEECH-RECOGNITION PROBLEM: {text}")
+                continue
             if self._speaking and self._is_interruption(kind, text):
                 self._barge.set()
             await self._events.put((kind, text))

@@ -59,6 +59,10 @@ class WebTransport:
     async def clear(self) -> None:
         await self._ws.send_text(json.dumps({"event": "clear"}))
 
+    async def notify(self, who: str, text: str) -> None:
+        """Show what was heard / said on the test page, so you can tell whether your voice was caught."""
+        await self._ws.send_text(json.dumps({"event": "log", "who": who, "text": text}))
+
 
 @router.get("/talk")
 async def talk(key: str = ""):
@@ -88,6 +92,7 @@ button.stop{background:#b3261e}
 <option value="te-IN">Telugu</option><option value="ta-IN">Tamil</option><option value="kn-IN">Kannada</option></select>
 <button id="go">Start call</button>
 <div class="note">Use earphones, otherwise the bot hears itself. Reply as a real customer would: busy, interested, not interested, or ask "are you a robot?"</div>
+<div id="meter" style="font:12px monospace;margin:6px 0">mic level: —</div>
 <div id="log"></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -124,15 +129,15 @@ function play(pcm){
 function clearPlayback(){sources.forEach(s=>{try{s.stop()}catch(e){}});sources=[];playAt=0}
 async function start(){
   ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
-  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:false,channelCount:1}});
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
   const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value});
   ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/web/ws?"+q);
   ws.binaryType="arraybuffer";
-  ws.onmessage=e=>{if(typeof e.data==="string"){if(JSON.parse(e.data).event==="clear")clearPlayback()}else play(new Uint8Array(e.data))};
+  ws.onmessage=e=>{if(typeof e.data==="string"){const m=JSON.parse(e.data);if(m.event==="clear")clearPlayback();else if(m.event==="log")log((m.who==="you"?"YOU HEARD AS: ":m.who==="bot"?"BOT: ":"")+m.text)}else play(new Uint8Array(e.data))};
   ws.onclose=()=>{log("— call ended —");stop(true)};
   ws.onopen=()=>{
     const src=ctx.createMediaStreamSource(stream);proc=ctx.createScriptProcessor(4096,1,1);
-    proc.onaudioprocess=e=>{if(ws.readyState===1)ws.send(down(e.inputBuffer.getChannelData(0),ctx.sampleRate,8000).buffer)};
+    proc.onaudioprocess=e=>{{const d=e.inputBuffer.getChannelData(0);let pk=0;for(let i=0;i<d.length;i++){const a=Math.abs(d[i]);if(a>pk)pk=a}$("meter").textContent="mic level: "+"█".repeat(Math.min(20,Math.round(pk*40)))+" "+pk.toFixed(2)}if(ws.readyState===1)ws.send(down(e.inputBuffer.getChannelData(0),ctx.sampleRate,8000).buffer)};
     src.connect(proc);proc.connect(ctx.destination);log("— connected, wait for the greeting —")};
   running=true;$("go").textContent="End call";$("go").className="stop"}
 function stop(fromClose){

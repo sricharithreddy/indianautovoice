@@ -28,7 +28,7 @@ class Settings:
     # --- call behaviour ----------------------------------------------------
     default_language: str = "hi-IN"
     sample_rate: int = 8000  # Exotel default: 16-bit PCM, 8 kHz, mono
-    primary_gate: bool = True  # mute speech far quieter than the caller (TV, people nearby)
+    primary_gate: bool = False  # mute speech far quieter than the caller (TV, people nearby)
     gate_ratio: float = 0.35  # 0.35 = about 9 dB quieter than the caller; higher mutes more
     max_turns: int = 7  # customer turns before we wrap up politely
     silence_timeout_s: float = 7.0
@@ -61,7 +61,7 @@ class Settings:
             stt_model=os.getenv("VOICEQ_STT_MODEL", cls.stt_model),
             tts_model=os.getenv("VOICEQ_TTS_MODEL", cls.tts_model),
             tts_speaker=os.getenv("VOICEQ_TTS_SPEAKER", cls.tts_speaker),
-            primary_gate=os.getenv("VOICEQ_PRIMARY_GATE", "on").lower() not in ("off", "0", "false"),
+            primary_gate=os.getenv("VOICEQ_PRIMARY_GATE", "off").lower() in ("on", "1", "true"),
             gate_ratio=float(os.getenv("VOICEQ_GATE_RATIO", cls.gate_ratio)),
             tts_pace=float(os.getenv("VOICEQ_TTS_PACE", cls.tts_pace)),
             agent_gender=os.getenv("VOICEQ_AGENT_GENDER", cls.agent_gender),

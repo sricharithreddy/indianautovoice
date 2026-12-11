@@ -164,7 +164,9 @@ def _lang(lang: str) -> str:
     return lang if lang in _Q else "hi-IN"
 
 
-def rule_turn(text: str, slots: Slots, lang: str, asked: str | None) -> tuple[Slots, str, bool, str | None]:
+def rule_turn(
+    text: str, slots: Slots, lang: str, asked: str | None, skip: frozenset[str] | set[str] = frozenset()
+) -> tuple[Slots, str, bool, str | None]:
     """Update slots from the customer's reply to `asked`; return (slots, say, end_call, next_asked)."""
     lang = _lang(lang)
     if is_dnd(text):
@@ -212,7 +214,7 @@ def rule_turn(text: str, slots: Slots, lang: str, asked: str | None) -> tuple[Sl
         return slots, _BYE[lang]["no"], True, None
 
     for key in _ORDER:
-        if getattr(slots, key) is None:
+        if getattr(slots, key) is None and key not in skip:
             if key == "payment_mode" and slots.timeline_days and slots.timeline_days > 60:
                 continue  # don't grind a "someday" customer through the full list
             return slots, _Q[lang][key], False, key

@@ -77,8 +77,10 @@ class SarvamSTT:
                         await self._q.put(("transcript", text))
                 elif kind == "error":
                     log.error("Sarvam STT error: %s", data)
+                    await self._q.put(("stt_error", str(data)[:120]))
         except Exception as e:
             log.warning("STT reader ended: %s", e)
+            await self._q.put(("stt_error", f"connection ended: {e}"[:120]))
         finally:
             await self._q.put(None)
 

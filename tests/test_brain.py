@@ -5,6 +5,7 @@ import pytest
 from tests.conftest import FakeLLM, SlowLLM
 from voiceq.brain import Brain, merge_slots
 from voiceq.outcome import derive_outcome
+from voiceq.script import Lead
 from voiceq.schema import Outcome, Slots
 
 
@@ -118,3 +119,16 @@ async def test_language_switch_applies_only_to_supported_codes(lead):
     assert t.lang == "te-IN"
     t = await b.handle("hmm")
     assert t.lang == "te-IN"  # bogus code ignored, language unchanged
+
+
+@pytest.mark.asyncio
+async def test_rules_fallback_never_asks_same_question_three_times():
+    b = Brain(Lead(lead_id="1", name="A", dealer="D", model="Venue", language="hi-IN"), None)
+    b.open()
+    asked = []
+    for _ in range(4):
+        t = await b.handle("hmm blah")  # unparseable every time
+        asked.append(t.say)
+        if t.end_call:
+            break
+    assert len(set(a.replace("माफ़ कीजिए, दोबारा बताइए। ", "") for a in asked[:3])) >= 2
