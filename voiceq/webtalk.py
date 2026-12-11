@@ -1,6 +1,6 @@
 """Talk to the agent from a phone browser: no Exotel, no laptop. Open /talk?key=... and tap Start.
 
-Audio over the socket, both directions: binary frames of 16-bit little-endian mono PCM at 8 kHz.
+Audio over the socket: binary 16-bit little-endian mono PCM. Browser -> server 8 kHz; server -> browser VOICEQ_WEB_RATE (24 kHz).
 Server -> page also sends the text frame {"event":"clear"} to cut playback on barge-in.
 The page is for testing voice quality and conversation flow; real calls use the Exotel endpoint.
 """
@@ -26,9 +26,16 @@ def _key_ok(given: str | None) -> bool:
     return bool(want) and secrets.compare_digest(given or "", want)
 
 
+def web_rate() -> int:
+    """Bulbul v3's native rate is 24 kHz. Phone calls are 8 kHz, which sounds harsh next to it,
+    so the browser test plays full quality to judge the voice itself."""
+    return int(os.getenv("VOICEQ_WEB_RATE", "24000"))
+
+
 class WebTransport:
-    def __init__(self, ws: WebSocket):
+    def __init__(self, ws: WebSocket, out_rate: int | None = None):
         self._ws = ws
+        self.out_rate = out_rate or web_rate()  # server -> browser; browser -> server stays 8 kHz
 
     async def frames(self) -> AsyncIterator[bytes]:
         try:
@@ -54,7 +61,7 @@ class WebTransport:
 async def talk(key: str = ""):
     if not _key_ok(key):
         return PlainTextResponse("Not found", status_code=404)
-    return HTMLResponse(PAGE.replace("__KEY__", key))
+    return HTMLResponse(PAGE.replace("__KEY__", key).replace("__RATE__", str(web_rate())))
 
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -90,7 +97,7 @@ function down(buf,from,to){ // average-downsample float32 -> int16 at 8 kHz
   return out}
 function play(pcm){
   const i16=new Int16Array(pcm.buffer,pcm.byteOffset,pcm.byteLength>>1);
-  const b=ctx.createBuffer(1,i16.length,8000),d=b.getChannelData(0);
+  const b=ctx.createBuffer(1,i16.length,__RATE__),d=b.getChannelData(0);
   for(let i=0;i<i16.length;i++)d[i]=i16[i]/32768;
   const s=ctx.createBufferSource();s.buffer=b;s.connect(ctx.destination);
   playAt=Math.max(playAt,ctx.currentTime+0.05);s.start(playAt);playAt+=b.duration;

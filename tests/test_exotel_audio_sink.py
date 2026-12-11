@@ -77,7 +77,7 @@ async def test_cache_hit_skips_the_paid_call(tmp_path):
     class Inner:
         n = 0
 
-        async def synth(self, text, language="hi-IN"):
+        async def synth(self, text, language="hi-IN", rate=None):
             Inner.n += 1
             yield b"\x01\x00" * 800
 
@@ -92,7 +92,7 @@ async def test_cache_hit_skips_the_paid_call(tmp_path):
 
 async def test_cache_not_poisoned_by_interrupted_playback(tmp_path):
     class Inner:
-        async def synth(self, text, language="hi-IN"):
+        async def synth(self, text, language="hi-IN", rate=None):
             yield b"\x01\x00" * 800
             yield b"\x01\x00" * 800
 

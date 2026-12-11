@@ -51,3 +51,11 @@ def test_transport_roundtrip():
         ws.send_text("stop")
         assert ws.receive_bytes() == b"\x01\x00\x02\x00\x03\x00"
         assert json.loads(ws.receive_text()) == {"event": "clear"}
+
+
+def test_page_plays_at_the_servers_rate(monkeypatch):
+    monkeypatch.setenv("VOICEQ_TALK_KEY", "k")
+    monkeypatch.setenv("VOICEQ_WEB_RATE", "24000")
+    app = FastAPI(); app.include_router(router)
+    html = TestClient(app).get("/talk?key=k").text
+    assert "createBuffer(1,i16.length,24000)" in html and "__RATE__" not in html

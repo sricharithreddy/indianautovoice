@@ -153,8 +153,8 @@ class CallSession:
     async def _play(self, text: str, lang: str) -> None:
         loop = asyncio.get_running_loop()
         play_end = loop.time()  # when everything sent so far will have finished playing
-        rate = self.s.sample_rate
-        async for pcm in self.tts.synth(text, lang):
+        rate = getattr(self.transport, "out_rate", self.s.sample_rate)
+        async for pcm in self.tts.synth(text, lang, rate):
             for piece in chunk_pcm(pcm):
                 await self.transport.send_audio(piece)
                 play_end = max(play_end, loop.time()) + seconds(len(piece), rate)
