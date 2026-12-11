@@ -35,6 +35,28 @@ class Turn:
 EMOTIONS = {"warm", "cheerful", "empathetic", "apologetic", "calm", "brisk"}
 
 
+class Speculation:
+    """An LLM call started on a draft of the customer's turn, before we are sure they have finished.
+
+    Borrowed from LiveKit Agents' "preemptive generation": if the turn ends with exactly this text, the
+    reply is already on its way; if they keep talking, it is cancelled and a new one is started."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self.task: asyncio.Task | None = None
+        self.early: dict | None = None
+        self.listener = None
+
+    def relay(self, early: dict) -> None:
+        self.early = early
+        if self.listener is not None:
+            self.listener(early)
+
+    def cancel(self) -> None:
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+
+
 def merge_slots(slots: Slots, patch: dict[str, Any]) -> None:
     """Apply an LLM patch defensively. Anything malformed is dropped, never raised."""
     for k, allowed in _ENUMS.items():
@@ -101,14 +123,28 @@ class Brain:
         return line
 
     # -- each customer turn ---------------------------------------------------------
-    async def handle(self, customer_text: str, on_say=None) -> Turn:
+    def speculate(self, customer_text: str) -> Speculation | None:
+        """Start the LLM on a draft turn without changing any state. See Speculation."""
+        if self.llm is None or self._llm_dead:
+            return None
+        text = customer_text.strip()
+        spec = Speculation(text)
+        sys_prompt = system_prompt(self.lead, self.slots, self.customer_turns + 1, self.max_turns, self.gender)
+        history = self.history + [{"role": "user", "content": text}]
+        spec.task = asyncio.create_task(asyncio.wait_for(self.llm.respond(sys_prompt, history, spec.relay), self.llm_timeout_s))
+        return spec
+
+    async def handle(self, customer_text: str, on_say=None, spec: Speculation | None = None) -> Turn:
         """on_say(say, lang, emotion), if given, is called as soon as the LLM's line is ready to speak."""
         text = customer_text.strip()
         self.customer_turns += 1
         self.transcript.append({"role": "customer", "text": text})
         self.history.append({"role": "user", "content": text})
 
-        turn = await self._ask_llm(text, on_say)
+        if spec is not None and spec.text != text:
+            spec.cancel()
+            spec = None
+        turn = await self._ask_llm(text, on_say, spec)
         if turn is None:
             turn = self._ask_rules(text)
 
@@ -128,7 +164,7 @@ class Brain:
         self.transcript.append({"role": "bot", "text": turn.say})
         return turn
 
-    async def _ask_llm(self, text: str, on_say=None) -> Turn | None:
+    async def _ask_llm(self, text: str, on_say=None, spec: Speculation | None = None) -> Turn | None:
         if self.llm is None:
             self.last_llm_error = "ANTHROPIC_API_KEY is not set"
             return None
@@ -149,9 +185,19 @@ class Brain:
                     on_say(say, lang, emo)
 
             early_said: dict = {}
-            call = self.llm.respond(sys_prompt, self.history, relay) if relay else self.llm.respond(sys_prompt, self.history)
+            if spec is not None:  # reuse the call that started while they were finishing
+                if relay is not None:
+                    spec.listener = relay
+                    if spec.early is not None:
+                        relay(spec.early)
+                call = spec.task
+            else:
+                call = asyncio.wait_for(
+                    self.llm.respond(sys_prompt, self.history, relay) if relay else self.llm.respond(sys_prompt, self.history),
+                    self.llm_timeout_s,
+                )
             try:
-                out = await asyncio.wait_for(call, self.llm_timeout_s)
+                out = await call
             except Exception:
                 if early_said:  # the line is already being spoken; keep it, lose only this turn's facts
                     self._llm_failures += 1

@@ -243,3 +243,80 @@ async def test_slow_reply_gets_a_filler_first(settings, lead):
     assert filler in CallSession.FILLERS["hi-IN"]
     assert reply == "कब तक लेना है?"
     assert [t for t, _ in tts.spoken].count("कब तक लेना है?") == 1
+
+
+def test_backchannel_and_short_answer():
+    from voiceq.session import is_backchannel, is_short_answer
+
+    for t in ("हाँ।", "हाँ जी", "अच्छा अच्छा", "ok", "हम्म"):
+        assert is_backchannel(t), t
+    for t in ("हाँ, लेकिन अभी नहीं", "नहीं", "मुझे creta चाहिए", "रुको"):
+        assert not is_backchannel(t), t
+    assert is_short_answer("नहीं।") and is_short_answer("हाँ जी") and not is_short_answer("अगले महीने लूँगा")
+
+
+async def test_listening_word_mid_line_neither_interrupts_nor_counts_as_answer(settings, lead):
+    llm = FakeLLM([say("कब तक?", wants_car="yes"), say("धन्यवाद", end=True, wants_car="no")])
+    s, tr, stt, tts, sink = make(settings, lead, llm, tts=FakeTTS(seconds=3.0))
+
+    async def cust():
+        await tts.spoken_q.get()  # greeting, 3 s long
+        await asyncio.sleep(0.5)
+        stt.push("transcript", "हाँ जी")  # listening, early in the line
+        await asyncio.sleep(3.0)
+        stt.push("transcript", "haan lena hai")
+        await tts.spoken_q.get()
+        await asyncio.sleep(0.3)
+        stt.push("transcript", "nahi")
+
+    c = asyncio.create_task(cust())
+    result = await asyncio.wait_for(s.run(), 20)
+    await c
+    assert tr.clears == 0
+    customer_lines = [t["text"] for t in result.transcript if t["role"] == "customer"]
+    assert "हाँ जी" not in customer_lines and customer_lines[0] == "haan lena hai"
+
+
+async def test_claude_starts_before_the_turn_ends_and_is_reused(settings, lead):
+    calls = []
+
+    class Counting(FakeLLM):
+        async def respond(self, system, history, on_say=None):
+            calls.append(history[-1]["content"])
+            return await super().respond(system, history, on_say)
+
+    llm = Counting([say("कब तक?", wants_car="yes"), say("धन्यवाद", end=True, wants_car="no")])
+    s, tr, stt, tts, sink = make(settings, lead, llm)
+    c = asyncio.create_task(customer(stt, tts, ["haan lena hai", "nahi"]))
+    await asyncio.wait_for(s.run(), 15)
+    await c
+    assert calls == ["haan lena hai", "nahi"]  # one call per turn: the early one was used, not repeated
+
+
+async def test_draft_is_dropped_when_they_keep_talking(settings, lead):
+    calls = []
+
+    class Counting(FakeLLM):
+        async def respond(self, system, history, on_say=None):
+            calls.append(history[-1]["content"])
+            await asyncio.sleep(0.05)
+            return say("कब तक?", wants_car="yes") if len(calls) < 3 else say("धन्यवाद", end=True, wants_car="no")
+
+    s, tr, stt, tts, sink = make(settings, lead, Counting([]))
+
+    async def cust():
+        await tts.spoken_q.get()
+        await asyncio.sleep(0.25)
+        stt.push("transcript", "haan")
+        await asyncio.sleep(0.1)  # quicker than the wait after "haan"? no: short answers wait 0.25 s
+        stt.push("speech_start", "")
+        stt.push("transcript", "lena hai is mahine")
+        await tts.spoken_q.get()
+        await asyncio.sleep(0.3)
+        stt.push("transcript", "nahi")
+
+    c = asyncio.create_task(cust())
+    result = await asyncio.wait_for(s.run(), 15)
+    await c
+    assert calls[0] == "haan" and calls[1] == "haan lena hai is mahine"
+    assert [t["text"] for t in result.transcript if t["role"] == "customer"][0] == "haan lena hai is mahine"

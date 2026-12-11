@@ -32,6 +32,11 @@ class Settings:
     gate_ratio: float = 0.35  # 0.35 = about 9 dB quieter than the caller; higher mutes more
     filler_after_s: float = 0.8  # if the line is not ready after this, say a short 'जी,' / 'हम्म,' first; 0 = off
     filler_chance: float = 0.75  # not every slow turn, so there is no fixed pattern
+    preemptive: bool = True  # start Claude on what they said so far, while waiting to see if they go on
+    endpoint_start_s: float = 0.5  # first guess at this caller's mid-sentence pause
+    endpoint_min_s: float = 0.25  # wait after a short answer like "हाँ"
+    endpoint_max_s: float = 1.5  # never wait longer than this after a transcript
+    endpoint_alpha: float = 0.7  # how much weight the running average keeps (higher = slower to learn)
     stream_reply: bool = True  # start speaking Claude's line before the rest of its answer arrives
     wait_for_hello_s: float = 2.5  # wait this long for the customer's "hello" before greeting; 0 = greet at once
     max_turns: int = 14  # customer turns before we wrap up politely
@@ -73,6 +78,11 @@ class Settings:
             sample_rate=int(os.getenv("VOICEQ_SAMPLE_RATE", cls.sample_rate)),
             filler_after_s=float(os.getenv("VOICEQ_FILLER_AFTER_S", cls.filler_after_s)),
             filler_chance=float(os.getenv("VOICEQ_FILLER_CHANCE", cls.filler_chance)),
+            preemptive=os.getenv("VOICEQ_PREEMPTIVE", "on").lower() not in ("off", "0", "false"),
+            endpoint_start_s=float(os.getenv("VOICEQ_ENDPOINT_START_S", cls.endpoint_start_s)),
+            endpoint_min_s=float(os.getenv("VOICEQ_ENDPOINT_MIN_S", cls.endpoint_min_s)),
+            endpoint_max_s=float(os.getenv("VOICEQ_ENDPOINT_MAX_S", cls.endpoint_max_s)),
+            endpoint_alpha=float(os.getenv("VOICEQ_ENDPOINT_ALPHA", cls.endpoint_alpha)),
             stream_reply=os.getenv("VOICEQ_STREAM_REPLY", "on").lower() not in ("off", "0", "false"),
             wait_for_hello_s=float(os.getenv("VOICEQ_WAIT_FOR_HELLO_S", cls.wait_for_hello_s)),
             max_turns=int(os.getenv("VOICEQ_MAX_TURNS", cls.max_turns)),

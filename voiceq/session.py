@@ -66,6 +66,12 @@ class CallSession:
         self._tts_chars = 0
         self._last_filler: str | None = None
         self._speak_lock = asyncio.Lock()
+        self._spec = None
+        self._pause_avg = settings.endpoint_start_s
+        self._committed_at: float | None = None
+        self._line_started_at: float | None = None
+        self._play_end = 0.0
+        self._synth_done = True
         self.gate = PrimarySpeakerGate(settings.gate_ratio, settings.primary_gate)
         self._stt_bytes = 0
         self._crashed = False
@@ -81,6 +87,8 @@ class CallSession:
             self._crashed = True
             log.exception("call %s crashed", self.call_sid)
         finally:
+            if self._spec is not None:
+                self._spec.cancel()
             for t in self._tasks:
                 t.cancel()
             with contextlib.suppress(Exception):
@@ -110,6 +118,9 @@ class CallSession:
         silences = 0
         while True:
             text = await self._listen()
+            spec, self._spec = self._spec, None
+            if spec is not None and text in ("", None):
+                spec.cancel()
             if text is None:  # hung up
                 return
             if text == "":  # silence
@@ -120,7 +131,7 @@ class CallSession:
                 await self._speak(self.brain.reprompt())
                 continue
             silences = 0
-            turn = await self._think_and_speak(text)
+            turn = await self._think_and_speak(text, spec)
             if not turn.used_llm and self.brain.last_llm_error:
                 await self._notify("sys", f"CLAUDE NOT ANSWERING ({self.brain.last_llm_error}); using basic keyword rules")
             if turn.end_call:
@@ -133,7 +144,7 @@ class CallSession:
         "en-IN": ["Right,", "Okay,", "Hmm,", "Got it,", "Sure,"],
     }
 
-    async def _think_and_speak(self, text: str):
+    async def _think_and_speak(self, text: str, spec=None):
         """Get the reply and speak it. The line starts playing as soon as Claude has written it, while the
         rest of its answer (the extracted facts) is still streaming in. If even that is slow, say a short
         natural filler first so the line never goes dead."""
@@ -149,7 +160,7 @@ class CallSession:
             early["task"] = asyncio.create_task(self._speak(spoken, lang, emotion))
             ready.set()
 
-        task = asyncio.create_task(self.brain.handle(text, on_say if self.s.stream_reply else None))
+        task = asyncio.create_task(self.brain.handle(text, on_say if self.s.stream_reply else None, spec))
         filler_task = None
         options = self.FILLERS.get(lang0)
         if self.s.filler_after_s > 0 and options and random.random() < self.s.filler_chance:
@@ -201,21 +212,52 @@ class CallSession:
                 end = max(end, loop.time() + 1.5)  # let them finish their hello
 
     async def _listen(self) -> str | None:
-        """Next thing the customer said. '' = silence timeout, None = line closed."""
+        """Next thing the customer said. '' = silence timeout, None = line closed.
+
+        After each piece of transcript we wait a little in case they carry on. How long is learned from this
+        caller's own mid-sentence pauses (LiveKit Agents' "dynamic endpointing"), so slow speakers are not cut
+        off and quick ones are not kept waiting. Meanwhile Claude is already started on what they said so far
+        ("preemptive generation"); if they keep talking, that draft is thrown away."""
+        loop = asyncio.get_running_loop()
         parts: list[str] = []
         deadline = self.s.silence_timeout_s
+        last_text_at: float | None = None
         while True:
             try:
                 kind, text = await asyncio.wait_for(self._events.get(), timeout=deadline)
             except asyncio.TimeoutError:
-                return " ".join(parts) if parts else ""
+                return self._commit(parts) if parts else ""
             if kind == "hangup":
-                return " ".join(parts) if parts else None
+                return self._commit(parts) if parts else None
+            now = loop.time()
             if kind == "transcript":
                 parts.append(text)
-                deadline = 0.35  # brief wait in case the STT splits one sentence into two
+                last_text_at = now
+                deadline = self._endpoint_wait(text)
+                self._restart_spec(" ".join(parts))
             elif kind == "speech_start" and parts:
-                deadline = max(deadline, 1.5)  # they are still talking
+                if last_text_at is not None:
+                    self._learn_pause(now - last_text_at)  # they paused, then carried on
+                deadline = max(deadline, self.s.endpoint_max_s)  # still talking
+
+    def _commit(self, parts: list[str]) -> str:
+        self._committed_at = asyncio.get_running_loop().time()
+        return " ".join(parts)
+
+    def _endpoint_wait(self, text: str) -> float:
+        if is_short_answer(text):  # "हाँ", "नहीं", "ok": a person answers these straight away
+            return self.s.endpoint_min_s
+        return min(self.s.endpoint_max_s, max(self.s.endpoint_min_s, self._pause_avg * 1.2))
+
+    def _learn_pause(self, gap: float) -> None:
+        gap = min(max(gap, self.s.endpoint_min_s), self.s.endpoint_max_s)
+        a = self.s.endpoint_alpha
+        self._pause_avg = a * self._pause_avg + (1 - a) * gap
+
+    def _restart_spec(self, text: str) -> None:
+        if self._spec is not None:
+            self._spec.cancel()
+        self._spec = self.brain.speculate(text) if self.s.preemptive else None
 
     # --------------------------------------------------------------- speaking
     async def _notify(self, who: str, text: str) -> None:
@@ -254,14 +296,19 @@ class CallSession:
     async def _play(self, text: str, lang: str, emotion: str | None = None) -> None:
         loop = asyncio.get_running_loop()
         play_end = loop.time()  # when everything sent so far will have finished playing
+        self._line_started_at = play_end
+        self._play_end = play_end
+        self._synth_done = False  # until the whole line has arrived we cannot know when it ends
         rate = getattr(self.transport, "out_rate", self.s.sample_rate)
         async for pcm in self.tts.synth(text, lang, rate, emotion):
             for piece in chunk_pcm(pcm):
                 await self.transport.send_audio(piece)
                 play_end = max(play_end, loop.time()) + seconds(len(piece), rate)
+                self._play_end = play_end
                 ahead = play_end - loop.time()
                 if ahead > LEAD_SECONDS_AHEAD:
                     await asyncio.sleep(ahead - LEAD_SECONDS_AHEAD)
+        self._synth_done = True
         # Wait for the tail to play out so the next listen window starts when the bot has finished.
         await asyncio.sleep(max(0.0, play_end - loop.time()))
 
@@ -281,7 +328,18 @@ class CallSession:
             elif kind == "stt_error":
                 await self._notify("sys", f"SPEECH-RECOGNITION PROBLEM: {text}")
                 continue
+            if self._speaking and kind == "transcript" and is_backchannel(text):
+                # "हाँ", "हम्म", "ok" while the bot talks is listening, not an answer (LiveKit's backchannel
+                # handling). Only near the end of the line can it be the reply, so keep it then.
+                near_end = self._synth_done and asyncio.get_running_loop().time() >= self._play_end - 1.0
+                if not near_end:
+                    await self._notify("sys", f"(heard '{text}' while talking: treated as listening)")
+                    continue
             if self._speaking and self._is_interruption(kind, text):
+                now = asyncio.get_running_loop().time()
+                if self._line_started_at is not None and now - self._line_started_at < 1.5:
+                    # Cut in right after we started replying: we probably jumped in too early. Wait longer.
+                    self._learn_pause(self.s.endpoint_max_s)
                 self._barge.set()
             await self._events.put((kind, text))
 
@@ -292,6 +350,8 @@ class CallSession:
         if mode == "transcript":
             # Noise rarely produces words. Require a real utterance: 2+ words, or one longer word.
             if kind != "transcript":
+                return False
+            if is_backchannel(text):
                 return False
             if is_stop_word(text):  # "रुको", "wait", "नहीं", "हेलो": a person stops talking at once
                 return True
@@ -356,3 +416,24 @@ def strip_leading_ack(say: str, filler: str) -> str:
                     return rest
             break
     return say
+
+
+_BACKCHANNEL = {
+    "हाँ", "हां", "हा", "जी", "हम्म", "हम", "हूँ", "अच्छा", "ओके", "ठीक", "है", "सही", "बिल्कुल", "हाँजी",
+    "haan", "han", "ji", "hmm", "hm", "acha", "achha", "ok", "okay", "right", "yes", "yeah", "sure", "uh-huh",
+}
+
+
+def _words(text: str) -> list[str]:
+    return re.sub(r"[।.,!?\-]", " ", text.lower()).split()
+
+
+def is_backchannel(text: str) -> bool:
+    """Only listening sounds ("हाँ जी", "अच्छा अच्छा", "ok ok"), nothing else."""
+    w = _words(text)
+    return 0 < len(w) <= 3 and all(x in _BACKCHANNEL for x in w)
+
+
+def is_short_answer(text: str) -> bool:
+    w = _words(text)
+    return 0 < len(w) <= 2 and (all(x in _BACKCHANNEL for x in w) or w[0] in {"नहीं", "no", "nahi", "na", "ना"})
