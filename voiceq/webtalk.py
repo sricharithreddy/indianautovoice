@@ -87,6 +87,8 @@ def _test_overrides(q, st) -> dict:
         out["tts_pace_jitter"] = st.tts_pace_jitter or 0.03 if q.get("vary") == "on" else 0.0
     if q.get("fillers") in ("on", "off"):
         out["filler_after_s"] = (st.filler_after_s or 0.8) if q.get("fillers") == "on" else 0.0
+    if q.get("breath") in ("on", "off"):
+        out["breath"] = q.get("breath") == "on"
     if q.get("emotion") in ("on", "off"):
         out["emotion_on"] = q.get("emotion") == "on"
     if q.get("isolate") in ("off", "gentle", "strong"):
@@ -166,6 +168,7 @@ button.stop{background:#b3261e}
 <label>Speed</label><select id="pace"><option value="0.9">0.90 (slow)</option><option value="0.95">0.95</option><option value="1.0">1.00</option><option value="1.05" selected>1.05 (default)</option><option value="1.1">1.10</option><option value="1.15">1.15 (fast)</option></select>
 <label>Speed varies line to line</label><select id="vary"><option value="on">On</option><option value="off">Off</option></select>
 <label>Fillers when slow ("जी,", "हम्म,")</label><select id="fillers"><option value="on">On</option><option value="off">Off</option></select>
+<label>Soft breathing before longer lines</label><select id="breath"><option value="on">On (very subtle)</option><option value="off">Off</option></select>
 <label>Mood changes voice</label><select id="emotion"><option value="on">On</option><option value="off">Off</option></select>
 <label>Ignore background voices (by mic level)</label><select id="isolate"><option value="gentle" selected>On, gentle (turn down voices 14 dB+ quieter than you)</option><option value="strong">On, strong (9 dB+ quieter)</option><option value="off">Off</option></select>
 <label>Extra wait before replying</label><select id="wait"><option value="0" selected>None (learned)</option><option value="0.3">At least 0.3 s</option><option value="0.6">At least 0.6 s</option><option value="1.0">At least 1.0 s</option></select>
@@ -206,7 +209,7 @@ function clearPlayback(){sources.forEach(s=>{try{s.stop()}catch(e){}});sources=[
 async function start(){
   ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
   stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
-  const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value,src:$("src").value,cur:$("cur").value,voice:$("voice").value,sound:$("sound").value,rate:$("rate").value,pace:$("pace").value,vary:$("vary").value,fillers:$("fillers").value,emotion:$("emotion").value,wait:$("wait").value,isolate:$("isolate").value});usePhone=$("sound").value!=="clear";outRate=+$("rate").value;
+  const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value,src:$("src").value,cur:$("cur").value,voice:$("voice").value,sound:$("sound").value,rate:$("rate").value,pace:$("pace").value,vary:$("vary").value,fillers:$("fillers").value,emotion:$("emotion").value,breath:$("breath").value,wait:$("wait").value,isolate:$("isolate").value});usePhone=$("sound").value!=="clear";outRate=+$("rate").value;
   ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/web/ws?"+q);
   ws.binaryType="arraybuffer";
   ws.onmessage=e=>{if(typeof e.data==="string"){const m=JSON.parse(e.data);if(m.event==="clear")clearPlayback();else if(m.event==="log"&&m.who==="levels"){const L=JSON.parse(m.text);$("levels").textContent=L.voice_db===null?"background filter: learning your voice... (background "+L.background_db+" dB)":"your voice "+L.voice_db+" dB · background "+L.background_db+" dB · cut below "+L.threshold_db+" dB · "+(L.active?"filtering, "+L.muted_pct+"% turned down":"not filtering yet (you are not clearly louder)")}else if(m.event==="log")log((m.who==="you"?"YOU HEARD AS: ":m.who==="bot"?"BOT: ":"")+m.text)}else play(new Uint8Array(e.data))};

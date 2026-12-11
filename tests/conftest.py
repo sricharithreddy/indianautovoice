@@ -12,6 +12,7 @@ def settings(tmp_path):
     return Settings(
         silence_timeout_s=0.6,
         wait_for_hello_s=0.0,
+        breath=False,  # random breaths would make timing-based tests flaky; tested on their own
         max_call_s=20,
         results_dir=str(tmp_path / "results"),
         cache_dir=str(tmp_path / "cache"),

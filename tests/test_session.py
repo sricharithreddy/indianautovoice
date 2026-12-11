@@ -320,3 +320,13 @@ async def test_draft_is_dropped_when_they_keep_talking(settings, lead):
     await c
     assert calls[0] == "haan" and calls[1] == "haan lena hai is mahine"
     assert [t["text"] for t in result.transcript if t["role"] == "customer"][0] == "haan lena hai is mahine"
+
+
+def test_breathing_only_before_some_longer_lines(settings, lead):
+    settings = settings.__class__(**{**settings.__dict__, "breath": True})
+    s, *_ = make(settings, lead, FakeLLM([]))
+    long_line = "Creta में सबसे ज़्यादा आपको क्या पसंद आया, design या features?"
+    picks = [s._should_breathe(long_line) for _ in range(200)]
+    assert any(picks) and not all(picks)
+    assert not any(a and b for a, b in zip(picks, picks[1:]))  # never two lines running
+    assert not s._should_breathe("जी, बताइए")  # short lines never

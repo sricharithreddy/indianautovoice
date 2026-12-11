@@ -176,3 +176,32 @@ class PrimarySpeakerGate:
             "active": self.active,
             "muted_pct": round(100 * muted / len(self._recent)) if self._recent else 0,
         }
+
+
+def breath(rate: int, rng, level_db: float = -42.0) -> bytes:
+    """A soft in-breath, like a person taking air before a sentence: band-passed noise that swells and cuts.
+
+    Kept ~20 dB below speech and short (0.25-0.4 s) so it reads as breathing, not as noise. A short silence
+    follows it, as a person's mouth opens to speak."""
+    n = int(rate * rng.uniform(0.25, 0.4))
+    # RBJ band-pass around the airflow hiss of an inhale.
+    fc, q = min(1400.0, rate * 0.35), 0.7
+    w0 = 2 * math.pi * fc / rate
+    alpha = math.sin(w0) / (2 * q)
+    a0 = 1 + alpha
+    b0, b2 = alpha / a0, -alpha / a0
+    a1, a2 = -2 * math.cos(w0) / a0, (1 - alpha) / a0
+    x1 = x2 = y1 = y2 = 0.0
+    out = []
+    for i in range(n):
+        t = i / n
+        env = math.sin(math.pi * (t ** 0.6)) ** 1.6  # rises slowly, ends a little quicker
+        x = rng.uniform(-1.0, 1.0)
+        y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2
+        x2, x1, y2, y1 = x1, x, y1, y
+        out.append(y * env)
+    rms = (sum(v * v for v in out) / max(n, 1)) ** 0.5 or 1.0
+    gain = (10 ** (level_db / 20)) * 32767 / rms
+    gap = int(rate * rng.uniform(0.06, 0.12))
+    samples = [max(-32768, min(32767, int(v * gain))) for v in out] + [0] * gap
+    return struct.pack(f"<{len(samples)}h", *samples)

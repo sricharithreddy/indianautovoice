@@ -10,7 +10,7 @@ import logging
 import time
 from typing import AsyncIterator, Protocol
 
-from .audio import PrimarySpeakerGate, chunk_pcm, seconds
+from .audio import PrimarySpeakerGate, breath, chunk_pcm, seconds
 from .brain import Brain
 from .script import agent_name, dealer_facts
 from .config import Settings
@@ -76,6 +76,7 @@ class CallSession:
         self._last_filler: str | None = None
         self._speak_lock = asyncio.Lock()
         self._spec = None
+        self._breathed_last = False
         self._pause_avg = settings.endpoint_start_s
         self._committed_at: float | None = None
         self._line_started_at: float | None = None
@@ -311,7 +312,9 @@ class CallSession:
         self._play_end = play_end
         self._synth_done = False  # until the whole line has arrived we cannot know when it ends
         rate = getattr(self.transport, "out_rate", self.s.sample_rate)
-        async for pcm in self.tts.synth(text, lang, rate, emotion):
+
+        async def send(pcm: bytes) -> None:
+            nonlocal play_end
             for piece in chunk_pcm(pcm):
                 await self.transport.send_audio(piece)
                 play_end = max(play_end, loop.time()) + seconds(len(piece), rate)
@@ -319,9 +322,33 @@ class CallSession:
                 ahead = play_end - loop.time()
                 if ahead > LEAD_SECONDS_AHEAD:
                     await asyncio.sleep(ahead - LEAD_SECONDS_AHEAD)
+
+        stream = self.tts.synth(text, lang, rate, emotion).__aiter__()
+        first = asyncio.ensure_future(stream.__anext__())  # the voice starts generating straight away
+        try:
+            if self._should_breathe(text):
+                await send(breath(rate, random))  # plays while the first audio is still on its way
+            try:
+                await send(await first)
+            except StopAsyncIteration:
+                pass
+            else:
+                async for pcm in stream:
+                    await send(pcm)
+        finally:
+            if not first.done():
+                first.cancel()
         self._synth_done = True
         # Wait for the tail to play out so the next listen window starts when the bot has finished.
         await asyncio.sleep(max(0.0, play_end - loop.time()))
+
+    def _should_breathe(self, text: str) -> bool:
+        """A soft in-breath before some longer lines, as people do; never two lines running, never every time."""
+        if not self.s.breath or len(text.split()) < 8 or self._breathed_last:
+            self._breathed_last = False
+            return False
+        self._breathed_last = random.random() < 0.6
+        return self._breathed_last
 
     # --------------------------------------------------------------- pumps
     async def _pump_audio(self) -> None:

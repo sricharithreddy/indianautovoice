@@ -88,3 +88,13 @@ def test_relearns_if_it_learned_a_shout_as_the_caller():
     speech = b"".join(tone(2500, 0.3) + noise(30, 0.1) for _ in range(14))  # quieter caller, talking in syllables
     out = run(g, speech)
     assert g.relearned == 1 and db(out[-4800:-1600]) > db(tone(2500, 0.3)) - 4  # after ~4 s they come through
+
+
+def test_breath_is_short_and_quiet():
+    from voiceq.audio import breath
+
+    for rate in (8000, 24000):
+        b = breath(rate, random.Random(3))
+        secs = len(b) / 2 / rate
+        assert 0.3 <= secs <= 0.53
+        assert -48 < PrimarySpeakerGate.level_db(b) < -40  # ~20 dB under normal speech
