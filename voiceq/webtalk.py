@@ -106,18 +106,13 @@ function down(buf,from,to){ // average-downsample float32 -> int16 at 8 kHz
 let fx=null;
 function phoneIn(){
   if(fx)return fx;
-  // Make the bot sound like it is on a phone line: 300-3400 Hz band, slight mid boost, compression, faint line hiss.
+  // Make the bot sound like it is on a phone line: 300-3400 Hz band, slight mid boost, compression. No added noise: fake static sounds artificial.
   const hp=ctx.createBiquadFilter();hp.type="highpass";hp.frequency.value=320;
   const lp=ctx.createBiquadFilter();lp.type="lowpass";lp.frequency.value=3200;lp.Q.value=0.9;
   const mid=ctx.createBiquadFilter();mid.type="peaking";mid.frequency.value=1700;mid.gain.value=4;mid.Q.value=0.8;
   const comp=ctx.createDynamicsCompressor();comp.threshold.value=-30;comp.ratio.value=6;comp.attack.value=0.003;comp.release.value=0.15;
   const g=ctx.createGain();g.gain.value=1.15;
   hp.connect(lp);lp.connect(mid);mid.connect(comp);comp.connect(g);g.connect(ctx.destination);
-  const nb=ctx.createBuffer(1,ctx.sampleRate*2,ctx.sampleRate),nd=nb.getChannelData(0);
-  for(let i=0;i<nd.length;i++)nd[i]=(Math.random()*2-1)*0.012;
-  const ns=ctx.createBufferSource();ns.buffer=nb;ns.loop=true;
-  const nf=ctx.createBiquadFilter();nf.type="bandpass";nf.frequency.value=1200;nf.Q.value=0.5;
-  ns.connect(nf);nf.connect(ctx.destination);ns.start();
   fx=hp;return fx}
 function play(pcm){
   const i16=new Int16Array(pcm.buffer,pcm.byteOffset,pcm.byteLength>>1);

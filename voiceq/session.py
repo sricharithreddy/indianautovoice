@@ -108,6 +108,8 @@ class CallSession:
                 continue
             silences = 0
             turn = await self.brain.handle(text)
+            if not turn.used_llm and self.brain.last_llm_error:
+                await self._notify("sys", f"CLAUDE NOT ANSWERING ({self.brain.last_llm_error}); using basic keyword rules")
             await self._speak(turn.say, turn.lang, turn.emotion)
             if turn.end_call:
                 return

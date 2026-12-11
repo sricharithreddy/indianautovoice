@@ -76,6 +76,7 @@ class Brain:
         self.gender = gender
         self.max_turns = max_turns
         self.llm_timeout_s = llm_timeout_s
+        self.last_llm_error: str | None = None  # why the LLM did not answer the last turn
         self._skip: set[str] = set()  # questions we gave up on (rules fallback)
         self._reasked: set[str] = set()
         self.slots = Slots()
@@ -127,7 +128,10 @@ class Brain:
         return turn
 
     async def _ask_llm(self, text: str) -> Turn | None:
-        if self.llm is None or self._llm_dead:
+        if self.llm is None:
+            self.last_llm_error = "ANTHROPIC_API_KEY is not set"
+            return None
+        if self._llm_dead:
             return None
         try:
             sys_prompt = system_prompt(self.lead, self.slots, self.customer_turns, self.max_turns, self.gender)
@@ -140,11 +144,13 @@ class Brain:
             if isinstance(lang, str) and lang in SUPPORTED_LANGS:
                 self.lang = lang
             self._llm_failures = 0
+            self.last_llm_error = None
             self._last_used_llm = True
             emo = str(out.get("emotion", "warm")).lower()
             return Turn(say[:320], bool(out.get("end_call")), self.lang, True, emo if emo in EMOTIONS else "warm")
         except Exception as e:  # timeout, API error, bad payload: all handled the same way
             self._llm_failures += 1
+            self.last_llm_error = f"{type(e).__name__}: {e}"[:160]
             self._llm_dead = self._llm_failures >= 2
             log.warning("LLM turn failed (%s: %s); using rules", type(e).__name__, e)
             return None
