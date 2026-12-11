@@ -97,46 +97,105 @@ class SarvamSTT:
 
 
 class SarvamTTS:
-    """One short-lived streaming connection per utterance: simple, and a barge-in just closes it."""
+    """One streaming connection kept open for the whole call, so only the first line pays the
+    TLS + handshake cost (~150-300 ms). Create one instance per call; it is not shared.
 
-    def __init__(self, api_key: str, model: str, speaker: str, sample_rate: int = 8000):
+    If a line is cut short (barge-in), the socket may still hold that line's audio, so we drop the
+    connection and reconnect for the next line instead of risking stale audio leaking into it."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        speaker: str,
+        sample_rate: int = 8000,
+        pace: float = 1.0,
+        temperature: float | None = None,
+    ):
         self._key, self._model, self._speaker, self._rate = api_key, model, speaker, sample_rate
+        self._pace = pace
+        self._temperature = temperature  # bulbul:v3 only; v4-flash has no temperature
+        self._cm = None
+        self._ws = None
+        self._cfg: tuple[str, int] | None = None  # (language, rate) the socket is configured for
 
-    async def synth(self, text: str, language: str = "hi-IN", rate: int | None = None) -> AsyncIterator[bytes]:
+    async def _connect(self) -> None:
         from sarvamai import AsyncSarvamAI
 
         client = AsyncSarvamAI(api_subscription_key=self._key)
-        async with client.text_to_speech_streaming.connect(model=self._model, send_completion_event=True) as ws:
-            await ws.configure(
+        self._cm = client.text_to_speech_streaming.connect(model=self._model, send_completion_event=True)
+        self._ws = await self._cm.__aenter__()
+        self._cfg = None
+
+    async def _drop(self) -> None:
+        cm, self._cm, self._ws, self._cfg = self._cm, None, None, None
+        if cm is not None:
+            with contextlib.suppress(Exception):
+                await cm.__aexit__(None, None, None)
+
+    async def _ready(self, language: str, rate: int) -> None:
+        if self._ws is None:
+            await self._connect()
+        if self._cfg != (language, rate):
+            kw = dict(
                 target_language_code=language,
                 speaker=self._speaker,
-                speech_sample_rate=rate or self._rate,
+                speech_sample_rate=rate,
                 output_audio_codec="linear16",
-                enable_preprocessing=True,  # reads numbers / English words in mixed text properly
+                pace=self._pace,
+                enable_preprocessing=True,  # numbers, dates and mixed script read properly
+                min_buffer_size=30,  # lowest allowed; we flush after every line anyway
             )
-            await ws.convert(text)
-            await ws.flush()
-            async for msg in ws:
-                kind = getattr(msg, "type", None)
-                if kind == "audio":
-                    yield strip_wav_header(base64.b64decode(msg.data.audio))
-                elif kind == "error":
-                    raise RuntimeError(f"Sarvam TTS error: {getattr(msg, 'data', msg)}")
-                elif kind == "event":
-                    break  # completion event
+            if self._temperature is not None and self._model == "bulbul:v3":
+                kw["temperature"] = self._temperature
+            await self._ws.configure(**kw)
+            self._cfg = (language, rate)
+
+    async def prewarm(self, language: str = "hi-IN", rate: int | None = None) -> None:
+        with contextlib.suppress(Exception):
+            await self._ready(language, rate or self._rate)
+
+    async def synth(self, text: str, language: str = "hi-IN", rate: int | None = None) -> AsyncIterator[bytes]:
+        rate = rate or self._rate
+        got_audio = False
+        finished = False
+        try:
+            for attempt in (0, 1):
+                try:
+                    await self._ready(language, rate)
+                    await self._ws.convert(text)
+                    await self._ws.flush()
+                    async for msg in self._ws:
+                        kind = getattr(msg, "type", None)
+                        if kind == "audio":
+                            got_audio = True
+                            yield strip_wav_header(base64.b64decode(msg.data.audio))
+                        elif kind == "error":
+                            raise RuntimeError(f"Sarvam TTS error: {getattr(msg, 'data', msg)}")
+                        elif kind == "event":
+                            finished = True
+                            break  # completion event for this line
+                    return
+                except Exception:
+                    if got_audio or attempt == 1:
+                        raise
+                    await self._drop()  # stale socket (idle timeout): reconnect once, silently
+        finally:
+            if not finished:
+                await self._drop()
 
     async def close(self) -> None:
-        return None
+        await self._drop()
 
 
 class CachedTTS:
     """Disk cache over any TTS. Fixed lines (goodbyes, re-prompts) cost nothing after the first call."""
 
-    def __init__(self, inner: TTS, cache_dir: str, speaker: str, model: str, rate: int):
+    def __init__(self, inner: TTS, cache_dir: str, speaker: str, model: str, rate: int, pace: float = 1.0):
         self._inner = inner
         self._dir = Path(cache_dir)
         self._dir.mkdir(parents=True, exist_ok=True)
-        self._tag = f"{model}|{speaker}|{rate}"
+        self._tag = f"{model}|{speaker}|{rate}|{pace}"
         self.hits = 0
         self.misses = 0
 
@@ -161,6 +220,11 @@ class CachedTTS:
             tmp = p.with_suffix(".tmp")
             tmp.write_bytes(bytes(buf))
             tmp.replace(p)
+
+    async def prewarm(self, language: str = "hi-IN", rate: int | None = None) -> None:
+        fn = getattr(self._inner, "prewarm", None)
+        if fn:
+            await fn(language, rate)
 
     async def close(self) -> None:
         await self._inner.close()

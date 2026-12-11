@@ -4,7 +4,10 @@ Audio over the socket: binary 16-bit little-endian mono PCM. Browser -> server 8
 Server -> page also sends the text frame {"event":"clear"} to cut playback on barge-in.
 The page is for testing voice quality and conversation flow; real calls use the Exotel endpoint.
 """
+
 from __future__ import annotations
+
+import asyncio
 
 import json
 import logging
@@ -146,8 +149,10 @@ async def web_ws(ws: WebSocket):
         language=lang,
     )
     stt = SarvamSTT(srv.SETTINGS.sarvam_api_key, srv.SETTINGS.stt_model, srv.SETTINGS.sample_rate)
+    tts = ws.app.state.make_tts()
+    asyncio.create_task(tts.prewarm(lead.language, web_rate()))
     session = CallSession(
-        srv.SETTINGS, lead, WebTransport(ws), stt, ws.app.state.tts, ws.app.state.llm, ws.app.state.sink,
+        srv.SETTINGS, lead, WebTransport(ws, web_rate()), stt, tts, ws.app.state.llm, ws.app.state.sink,
         call_sid=f"web-{secrets.token_hex(4)}",
     )
     srv._ACTIVE += 1
@@ -156,6 +161,7 @@ async def web_ws(ws: WebSocket):
         log.info("web test call: %s score=%s fallback=%s", result.outcome.value, result.score, result.fallback_turns)
     finally:
         srv._ACTIVE -= 1
+        await tts.close()
         try:
             await ws.close()
         except Exception:

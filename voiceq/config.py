@@ -20,8 +20,9 @@ class Settings:
     llm_model: str = "claude-haiku-5-5"
     llm_timeout_s: float = 4.0  # past this, the rule-based fallback answers
     stt_model: str = "saaras:v4"
-    tts_model: str = "bulbul:v3"
-    tts_speaker: str = "priya"  # a bulbul:v3 voice; v4-flash needs persona ids
+    tts_model: str = "bulbul:v4-flash"
+    tts_speaker: str = "aparna_hi_customer"  # v4-flash persona id (v3 names like "priya" fail on v4-flash)
+    tts_pace: float = 1.05  # 1.0 = default; Sarvam: start at 1.0 for conversation, intelligibility drops above ~1.15
     agent_gender: str = "f"  # drives Hindi verb forms in the script ("rahi"/"raha")
 
     # --- call behaviour ----------------------------------------------------
@@ -58,6 +59,7 @@ class Settings:
             stt_model=os.getenv("VOICEQ_STT_MODEL", cls.stt_model),
             tts_model=os.getenv("VOICEQ_TTS_MODEL", cls.tts_model),
             tts_speaker=os.getenv("VOICEQ_TTS_SPEAKER", cls.tts_speaker),
+            tts_pace=float(os.getenv("VOICEQ_TTS_PACE", cls.tts_pace)),
             agent_gender=os.getenv("VOICEQ_AGENT_GENDER", cls.agent_gender),
             default_language=os.getenv("VOICEQ_DEFAULT_LANGUAGE", cls.default_language),
             sample_rate=int(os.getenv("VOICEQ_SAMPLE_RATE", cls.sample_rate)),

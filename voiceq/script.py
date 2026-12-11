@@ -34,8 +34,8 @@ def greeting(lead: Lead, gender: str = "f") -> str:
             f"This call is recorded. You had enquired about the {car}. Do you have two minutes?"
         )
     return (
-        f"नमस्ते {who}, मैं {lead.dealer} की तरफ़ से AI assistant बोल {verb} हूँ। "
-        f"यह call record हो रही है। आपने {car} के बारे में पूछा था, क्या दो मिनट बात कर सकते हैं?"
+        f"नमस्ते {who}, मैं {lead.dealer} से AI assistant बोल {verb} हूँ, call record हो रही है। "
+        f"आपने {car} के बारे में पूछा था, दो मिनट बात कर लें?"
     )
 
 
@@ -46,7 +46,8 @@ def system_prompt(lead: Lead, slots: Slots, turn: int, max_turns: int, gender: s
 HOW TO SPEAK
 - Spoken Hinglish, warm and brisk, like a polite showroom telecaller. Write Hindi in Devanagari and English words (model names, EMI, test drive, showroom) in Latin letters, because this text goes straight to a voice engine.
 - Use {verb} Hindi grammar when speaking about yourself.
-- ONE short sentence per turn, at most 25 words, ONE question at a time. Never list options.
+- ONE short sentence per turn, at most 15 words, ONE question at a time. Never list options.
+- Sound like a real person on the phone, not a script: start most replies by reacting to what they just said in one or two words (जी, अच्छा, ठीक है, समझ गई, बिल्कुल), vary these, never repeat the same opener twice in a row. Use plain everyday words ("गाड़ी", "कब तक", "बताइए") rather than formal Hindi ("वाहन", "अपेक्षित", "कृपया"). Use commas where a speaker would pause. No bullet points, no emojis, no ellipsis, no exclamation marks except an occasional one.
 - Reply in the customer's language. If they speak Telugu, Tamil, Kannada, Marathi etc., answer in it and set "lang" to the matching code (hi-IN, en-IN, te-IN, ta-IN, kn-IN, ml-IN, mr-IN, gu-IN, bn-IN, pa-IN, od-IN).
 
 HONESTY AND LIMITS

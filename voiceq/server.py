@@ -3,7 +3,10 @@
 Run:  uvicorn voiceq.server:app --host 0.0.0.0 --port 8000
 Exotel applet URL:  wss://<your-host>/exotel/ws?sample-rate=8000   (custom parameter: lead=<lead_id>)
 """
+
 from __future__ import annotations
+
+import asyncio
 
 import base64
 import logging
@@ -28,17 +31,25 @@ SETTINGS = Settings.from_env()
 _ACTIVE = 0
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    if not SETTINGS.sarvam_api_key:
-        raise RuntimeError("SARVAM_API_KEY is not set")
-    app.state.tts = CachedTTS(
-        SarvamTTS(SETTINGS.sarvam_api_key, SETTINGS.tts_model, SETTINGS.tts_speaker, SETTINGS.sample_rate),
+def make_tts() -> CachedTTS:
+    """A fresh TTS per call: it owns one long-lived Sarvam socket, so it must not be shared."""
+    return CachedTTS(
+        SarvamTTS(
+            SETTINGS.sarvam_api_key, SETTINGS.tts_model, SETTINGS.tts_speaker, SETTINGS.sample_rate, SETTINGS.tts_pace
+        ),
         SETTINGS.cache_dir,
         SETTINGS.tts_speaker,
         SETTINGS.tts_model,
         SETTINGS.sample_rate,
+        SETTINGS.tts_pace,
     )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if not SETTINGS.sarvam_api_key:
+        raise RuntimeError("SARVAM_API_KEY is not set")
+    app.state.make_tts = make_tts
     app.state.sink = FileAndWebhookSink(SETTINGS.results_dir, SETTINGS.webhook_url, SETTINGS.webhook_token)
     app.state.llm = AnthropicLLM(SETTINGS.llm_model) if SETTINGS.anthropic_key_present else None
     if app.state.llm is None:
@@ -78,6 +89,7 @@ async def exotel_ws(ws: WebSocket):
     rate = int(ws.query_params.get("sample-rate", SETTINGS.sample_rate))
     transport = ExotelTransport(_Adapter(ws), query_sample_rate=rate)
     _ACTIVE += 1
+    tts = None
     try:
         info = await transport.wait_start()
         lead = await load_lead(SETTINGS, info.custom.get("lead") or info.custom.get("lead_id"))
@@ -86,9 +98,9 @@ async def exotel_ws(ws: WebSocket):
             # TTS is synthesised at SETTINGS.sample_rate; a mismatch would play as chipmunk audio.
             log.error("Exotel stream is %s Hz but VOICEQ_SAMPLE_RATE=%s; rejecting", info.sample_rate, SETTINGS.sample_rate)
             return
-        session = CallSession(
-            SETTINGS, lead, transport, stt, app.state.tts, app.state.llm, app.state.sink, call_sid=info.call_sid
-        )
+        tts = make_tts()
+        asyncio.create_task(tts.prewarm(lead.language))  # open the TTS socket while the greeting is prepared
+        session = CallSession(SETTINGS, lead, transport, stt, tts, app.state.llm, app.state.sink, call_sid=info.call_sid)
         result = await session.run()
         log.info(
             "call %s lead=%s outcome=%s score=%s turns=%s fallback=%s cost~Rs%.2f",
@@ -99,6 +111,8 @@ async def exotel_ws(ws: WebSocket):
         log.info("socket closed before the call started")
     finally:
         _ACTIVE -= 1
+        if tts is not None:
+            await tts.close()
         try:
             await ws.close()
         except Exception:
