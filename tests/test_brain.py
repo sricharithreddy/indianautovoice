@@ -52,14 +52,15 @@ async def test_bad_llm_output_falls_back(lead, bad):
     assert not t.used_llm and t.say
 
 
-async def test_llm_disabled_after_two_failures(lead):
-    llm = FakeLLM([RuntimeError("x"), RuntimeError("x")])
+async def test_llm_disabled_after_three_failures(lead):
+    llm = FakeLLM([RuntimeError("x"), RuntimeError("x"), RuntimeError("x")])
     b = Brain(lead, llm)
     b.open()
     await b.handle("haan")
     await b.handle("haan lena hai")
     await b.handle("is hafte")
-    assert llm.calls == 2  # third turn did not even try
+    await b.handle("loan")
+    assert llm.calls == 3  # fourth turn did not even try
 
 
 async def test_mid_call_failure_resumes_from_correct_question(lead):

@@ -151,7 +151,7 @@ class Brain:
         except Exception as e:  # timeout, API error, bad payload: all handled the same way
             self._llm_failures += 1
             self.last_llm_error = f"{type(e).__name__}: {e}"[:160]
-            self._llm_dead = self._llm_failures >= 2
+            self._llm_dead = self._llm_failures >= 3
             log.warning("LLM turn failed (%s: %s); using rules", type(e).__name__, e)
             return None
 

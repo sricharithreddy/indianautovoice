@@ -59,3 +59,22 @@ def test_page_plays_at_the_servers_rate(monkeypatch):
     app = FastAPI(); app.include_router(router)
     html = TestClient(app).get("/talk?key=k").text
     assert "createBuffer(1,i16.length,24000)" in html and "__RATE__" not in html
+
+
+def test_llmcheck_reports_error(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("VOICEQ_TALK_KEY", "k")
+
+    class Boom:
+        async def respond(self, system, history):
+            raise RuntimeError("credit balance too low")
+
+    app = FastAPI()
+    app.include_router(router)
+    app.state.llm = Boom()
+    c = TestClient(app)
+    assert c.get("/llmcheck?key=bad").status_code == 404
+    r = c.get("/llmcheck?key=k").json()
+    assert r["ok"] is False and "credit balance" in r["error"]

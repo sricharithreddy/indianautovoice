@@ -18,7 +18,7 @@ class Settings:
 
     # --- models ------------------------------------------------------------
     llm_model: str = "claude-haiku-5-5"
-    llm_timeout_s: float = 4.0  # past this, the rule-based fallback answers
+    llm_timeout_s: float = 8.0  # past this, the rule-based fallback answers
     stt_model: str = "saaras:v4"
     tts_model: str = "bulbul:v4-flash"
     tts_speaker: str = "aparna_hi_customer"  # v4-flash persona id (v3 names like "priya" fail on v4-flash)

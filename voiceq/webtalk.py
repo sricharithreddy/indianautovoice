@@ -13,9 +13,10 @@ import json
 import logging
 import os
 import secrets
+import time
 from typing import AsyncIterator
 
-from fastapi import APIRouter, WebSocket
+from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from starlette.websockets import WebSocketDisconnect
 
@@ -62,6 +63,28 @@ class WebTransport:
     async def notify(self, who: str, text: str) -> None:
         """Show what was heard / said on the test page, so you can tell whether your voice was caught."""
         await self._ws.send_text(json.dumps({"event": "log", "who": who, "text": text}))
+
+
+@router.get("/llmcheck")
+async def llmcheck(request: Request, key: str = ""):
+    """Makes one tiny Claude call and shows the exact error, so a failing key/model/credit is visible from a phone."""
+    if not _key_ok(key):
+        raise HTTPException(404)
+    from . import server as srv
+
+    llm = request.app.state.llm
+    if llm is None:
+        return {"ok": False, "error": "ANTHROPIC_API_KEY is not set on the server"}
+    t0 = time.monotonic()
+    try:
+        out = await llm.respond(
+            "You are a test. Call the respond tool with say='ok', end_call=false, slots={}.",
+            [{"role": "user", "content": "test"}],
+        )
+        return {"ok": True, "model": srv.SETTINGS.llm_model, "latency_ms": int((time.monotonic() - t0) * 1000), "say": out.get("say")}
+    except Exception as e:
+        return {"ok": False, "model": srv.SETTINGS.llm_model, "latency_ms": int((time.monotonic() - t0) * 1000),
+                "error": f"{type(e).__name__}: {e}"[:400]}
 
 
 @router.get("/talk")
