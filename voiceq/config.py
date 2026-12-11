@@ -31,7 +31,7 @@ class Settings:
     default_language: str = "hi-IN"
     sample_rate: int = 8000  # Exotel default: 16-bit PCM, 8 kHz, mono
     primary_gate: bool = False  # mute speech far quieter than the caller (TV, people nearby)
-    gate_ratio: float = 0.35  # 0.35 = about 9 dB quieter than the caller; higher mutes more
+    gate_margin_db: float = 12.0  # voices more than this far below the caller's are turned down; lower = stricter
     filler_after_s: float = 0.8  # if the line is not ready after this, say a short 'जी,' / 'हम्म,' first; 0 = off
     filler_chance: float = 0.75  # not every slow turn, so there is no fixed pattern
     preemptive: bool = True  # start Claude on what they said so far, while waiting to see if they go on
@@ -73,7 +73,7 @@ class Settings:
             tts_model=os.getenv("VOICEQ_TTS_MODEL", cls.tts_model),
             tts_speaker=os.getenv("VOICEQ_TTS_SPEAKER", cls.tts_speaker),
             primary_gate=os.getenv("VOICEQ_PRIMARY_GATE", "off").lower() in ("on", "1", "true"),
-            gate_ratio=float(os.getenv("VOICEQ_GATE_RATIO", cls.gate_ratio)),
+            gate_margin_db=float(os.getenv("VOICEQ_GATE_MARGIN_DB", cls.gate_margin_db)),
             emotion_on=os.getenv("VOICEQ_EMOTION", "on").lower() not in ("off", "0", "false"),
             tts_pace_jitter=float(os.getenv("VOICEQ_TTS_PACE_JITTER", cls.tts_pace_jitter)),
             tts_pace=float(os.getenv("VOICEQ_TTS_PACE", cls.tts_pace)),

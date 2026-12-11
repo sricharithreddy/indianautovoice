@@ -1,6 +1,7 @@
 """Audio helpers. Everything on the phone line is 16-bit little-endian mono PCM at 8 kHz."""
 from __future__ import annotations
 
+import math
 import struct
 
 FRAME_BYTES = 320  # 20 ms at 8 kHz, 16-bit mono; telephony chunks should be multiples of this
@@ -34,25 +35,65 @@ def seconds(pcm_bytes: int, sample_rate: int = 8000) -> float:
 
 
 class PrimarySpeakerGate:
-    """Free 'main voice only' filter based on loudness.
+    """Keep the voice nearest the microphone; turn down quieter voices (TV, people in the room).
 
-    The caller holds the phone to their mouth, so their voice is much louder than a TV or a person across
-    the room. We learn the caller's usual level and mute speech-like audio that is far quieter than it, so
-    the speech-to-text never hears it. Limits: it cannot remove a background voice that is as loud as the
-    caller, and the first sounds of a call are used to learn the level, so they always pass.
+    The caller holds the phone to their mouth, so their voice reaches the mic much louder than anyone
+    else. Per 20 ms frame we measure the level in dB and track two numbers:
+
+      - background level: the quiet floor of the line (fast to fall, slow to rise);
+      - caller level: the peak level of sustained speech, learned only while the bot is silent
+        (so the bot's own voice leaking back is never mistaken for the caller).
+
+    A frame passes if it is within `margin_db` of the caller level; quieter frames are turned down by
+    30 dB before speech-to-text hears them. Safety rules, because muting the caller is worse than
+    letting a TV through:
+      - nothing is touched until about half a second of the caller's speech has been heard;
+      - if the caller is not clearly louder than the background, nothing is touched;
+      - once the caller's voice opens the gate it stays open for 300 ms, and 40 ms of audio before
+        the opening frame is let through too, so word starts and ends are not clipped.
     """
 
-    FRAME = 160  # 20 ms at 8 kHz
-    MIN_SPEECH_RMS = 350.0  # below this it is room noise, not speech; passed through untouched
-    HANGOVER_FRAMES = 12  # 240 ms: keep the gate open after the caller's last loud frame (word tails)
+    FRAME = 160  # samples: 20 ms at 8 kHz
+    LOOKAHEAD = 2  # frames (40 ms) held back so a word's first sound can be released with it
+    HANGOVER = 15  # frames (300 ms) the gate stays open after the caller's voice
+    CALIBRATE = 25  # frames (0.5 s) of the caller's speech before the gate does anything
+    ATTEN = 0.03  # -30 dB for frames that are turned down
 
-    def __init__(self, ratio: float = 0.35, enabled: bool = True):
-        self.ratio = ratio
+    def __init__(self, margin_db: float = 12.0, enabled: bool = True):
+        self.margin_db = margin_db
         self.enabled = enabled
-        self.level = 0.0  # caller's typical speech RMS; 0 = not learned yet
+        self.bot_speaking = False  # set by the session; we never learn the caller level then
+        self.floor_db = -60.0
+        self.voice_db: float | None = None
+        self._voiced_run = 0
+        self._calibration = 0
         self._hang = 0
-        self.muted_frames = 0
+        self._pending: list[list] = []
         self.total_frames = 0
+        self.muted_frames = 0
+        self._recent: list[bool] = []  # muted flags for the last ~2 s, for the live display
+        self._window: list[float] = []
+        self._muted_speech = 0
+        self.relearned = 0
+
+    @staticmethod
+    def level_db(frame: bytes) -> float:
+        n = len(frame) // 2
+        if n == 0:
+            return -90.0
+        samples = struct.unpack(f"<{n}h", frame[: n * 2])
+        rms = (sum(x * x for x in samples) / n) ** 0.5
+        return 20 * math.log10(max(rms, 1.0) / 32768)
+
+    @property
+    def active(self) -> bool:
+        """True once the gate knows the caller's level and it is clearly above the background."""
+        return (
+            self.enabled
+            and self.voice_db is not None
+            and self._calibration >= self.CALIBRATE
+            and self.voice_db - self.floor_db >= self.margin_db + 6
+        )
 
     def process(self, pcm: bytes) -> bytes:
         if not self.enabled or len(pcm) < 2:
@@ -61,31 +102,77 @@ class PrimarySpeakerGate:
         step = self.FRAME * 2
         for i in range(0, len(pcm), step):
             frame = pcm[i : i + step]
-            out += frame if self._keep(frame) else b"\x00" * len(frame)
+            keep = self._decide(frame)
+            if keep:
+                for item in self._pending:  # release the start of the word too
+                    item[1] = True
+            self._pending.append([frame, keep])
+            while len(self._pending) > self.LOOKAHEAD:
+                out += self._emit(*self._pending.pop(0))
         return bytes(out)
 
-    def _keep(self, frame: bytes) -> bool:
-        n = len(frame) // 2
-        if n == 0:
-            return True
-        samples = struct.unpack(f"<{n}h", frame[: n * 2])
-        rms = (sum(x * x for x in samples) / n) ** 0.5
+    def flush(self) -> bytes:
+        out = b"".join(self._emit(f, k) for f, k in self._pending)
+        self._pending = []
+        return out
+
+    def _emit(self, frame: bytes, keep: bool) -> bytes:
         self.total_frames += 1
-        if rms < self.MIN_SPEECH_RMS:
-            self.level *= 0.9995  # slow drift down so a caller who moves the phone away is not gated out
+        self._recent.append(not keep)
+        if len(self._recent) > 100:
+            self._recent.pop(0)
+        if keep:
+            return frame
+        self.muted_frames += 1
+        n = len(frame) // 2
+        samples = struct.unpack(f"<{n}h", frame[: n * 2])
+        return struct.pack(f"<{n}h", *(int(x * self.ATTEN) for x in samples))
+
+    def _decide(self, frame: bytes) -> bool:
+        db = self.level_db(frame)
+        # Background level: the quiet end (10th percentile) of the last 1.5 s. Speech always has small gaps,
+        # so this follows the room, a fan or a steady TV, not the caller.
+        self._window.append(db)
+        if len(self._window) > 75:
+            self._window.pop(0)
+        self.floor_db = sorted(self._window)[len(self._window) // 10]
+        speechy = db > self.floor_db + 6
+        self._voiced_run = self._voiced_run + 1 if speechy else 0
+
+        # Caller level: peak of sustained speech (100 ms+), learned only while the bot is silent.
+        if not self.bot_speaking and self._voiced_run >= 5:
+            if self.voice_db is None or db > self.voice_db:
+                self.voice_db = db if self.voice_db is None else self.voice_db + 0.3 * (db - self.voice_db)
+            self._calibration += 1
+        if self.voice_db is not None:
+            self.voice_db = max(self.voice_db - 0.01, self.floor_db + 6)  # ~0.5 dB/s, if they move the phone away
+
+        if not self.active:
+            return True  # not sure yet: leave everything alone
+        if db >= self.voice_db - self.margin_db:
+            self._hang = self.HANGOVER
+            self._muted_speech = 0
             return True
-        if self.level == 0.0:
-            self.level = rms
-            self._hang = self.HANGOVER_FRAMES
-            return True
-        if rms >= self.level * 0.5:  # follows the louder voice only; quiet background never drags it down
-            self.level += 0.08 * (rms - self.level)
-        self.level = max(self.level * 0.9995, self.MIN_SPEECH_RMS)
-        if rms >= self.level * self.ratio:
-            self._hang = self.HANGOVER_FRAMES
-            return True
-        if self._hang > 0 and rms >= self.level * self.ratio * 0.6:
+        if self._hang > 0:
             self._hang -= 1
             return True
-        self.muted_frames += 1
+        if speechy and not self.bot_speaking:
+            # Safety net: 4 s of speech turned down with nothing let through means our idea of the caller's
+            # level is probably wrong (e.g. learned from someone shouting nearby). Re-learn from this voice.
+            self._muted_speech += 1
+            if self._muted_speech >= 200:
+                self.voice_db = db + self.margin_db / 2
+                self._muted_speech = 0
+                self.relearned += 1
+                return True
         return False
+
+    def stats(self) -> dict:
+        muted = sum(self._recent)
+        return {
+            "voice_db": None if self.voice_db is None else round(self.voice_db),
+            "background_db": round(self.floor_db),
+            "threshold_db": None if self.voice_db is None else round(self.voice_db - self.margin_db),
+            "active": self.active,
+            "muted_pct": round(100 * muted / len(self._recent)) if self._recent else 0,
+        }

@@ -89,6 +89,10 @@ def _test_overrides(q, st) -> dict:
         out["filler_after_s"] = (st.filler_after_s or 0.8) if q.get("fillers") == "on" else 0.0
     if q.get("emotion") in ("on", "off"):
         out["emotion_on"] = q.get("emotion") == "on"
+    if q.get("isolate") in ("off", "gentle", "strong"):
+        out["primary_gate"] = q.get("isolate") != "off"
+        if q.get("isolate") != "off":
+            out["gate_margin_db"] = 14.0 if q.get("isolate") == "gentle" else 9.0
     if (v := _num(q, "wait", 0.0, 1.0)) is not None:  # extra wait before replying, on top of the learned one
         out["endpoint_min_s"] = max(st.endpoint_min_s, v)
         out["endpoint_start_s"] = max(st.endpoint_start_s, v)
@@ -161,11 +165,13 @@ button.stop{background:#b3261e}
 <label>Speed varies line to line</label><select id="vary"><option value="on">On</option><option value="off">Off</option></select>
 <label>Fillers when slow ("जी,", "हम्म,")</label><select id="fillers"><option value="on">On</option><option value="off">Off</option></select>
 <label>Mood changes voice</label><select id="emotion"><option value="on">On</option><option value="off">Off</option></select>
+<label>Ignore background voices (by mic level)</label><select id="isolate"><option value="gentle" selected>On, gentle (turn down voices 14 dB+ quieter than you)</option><option value="strong">On, strong (9 dB+ quieter)</option><option value="off">Off</option></select>
 <label>Extra wait before replying</label><select id="wait"><option value="0" selected>None (learned)</option><option value="0.3">At least 0.3 s</option><option value="0.6">At least 0.6 s</option><option value="1.0">At least 1.0 s</option></select>
 </details>
 <button id="go">Start call</button>
 <div class="note">Use earphones, otherwise the bot hears itself. Reply as a real customer would: busy, interested, not interested, or ask "are you a robot?"</div>
 <div id="meter" style="font:12px monospace;margin:6px 0">mic level: —</div>
+<div id="levels" style="font:12px monospace;margin:6px 0;color:#555"></div>
 <div id="log"></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -198,10 +204,10 @@ function clearPlayback(){sources.forEach(s=>{try{s.stop()}catch(e){}});sources=[
 async function start(){
   ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
   stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
-  const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value,voice:$("voice").value,sound:$("sound").value,rate:$("rate").value,pace:$("pace").value,vary:$("vary").value,fillers:$("fillers").value,emotion:$("emotion").value,wait:$("wait").value});usePhone=$("sound").value!=="clear";outRate=+$("rate").value;
+  const q=new URLSearchParams({key:"__KEY__",name:$("name").value,model:$("model").value,dealer:$("dealer").value,lang:$("lang").value,voice:$("voice").value,sound:$("sound").value,rate:$("rate").value,pace:$("pace").value,vary:$("vary").value,fillers:$("fillers").value,emotion:$("emotion").value,wait:$("wait").value,isolate:$("isolate").value});usePhone=$("sound").value!=="clear";outRate=+$("rate").value;
   ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/web/ws?"+q);
   ws.binaryType="arraybuffer";
-  ws.onmessage=e=>{if(typeof e.data==="string"){const m=JSON.parse(e.data);if(m.event==="clear")clearPlayback();else if(m.event==="log")log((m.who==="you"?"YOU HEARD AS: ":m.who==="bot"?"BOT: ":"")+m.text)}else play(new Uint8Array(e.data))};
+  ws.onmessage=e=>{if(typeof e.data==="string"){const m=JSON.parse(e.data);if(m.event==="clear")clearPlayback();else if(m.event==="log"&&m.who==="levels"){const L=JSON.parse(m.text);$("levels").textContent=L.voice_db===null?"background filter: learning your voice... (background "+L.background_db+" dB)":"your voice "+L.voice_db+" dB · background "+L.background_db+" dB · cut below "+L.threshold_db+" dB · "+(L.active?"filtering, "+L.muted_pct+"% turned down":"not filtering yet (you are not clearly louder)")}else if(m.event==="log")log((m.who==="you"?"YOU HEARD AS: ":m.who==="bot"?"BOT: ":"")+m.text)}else play(new Uint8Array(e.data))};
   ws.onclose=()=>{log("— call ended —");stop(true)};
   ws.onopen=()=>{
     const src=ctx.createMediaStreamSource(stream);proc=ctx.createScriptProcessor(4096,1,1);

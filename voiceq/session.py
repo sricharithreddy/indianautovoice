@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import re
 import contextlib
@@ -72,7 +73,7 @@ class CallSession:
         self._line_started_at: float | None = None
         self._play_end = 0.0
         self._synth_done = True
-        self.gate = PrimarySpeakerGate(settings.gate_ratio, settings.primary_gate)
+        self.gate = PrimarySpeakerGate(settings.gate_margin_db, settings.primary_gate)
         self._stt_bytes = 0
         self._crashed = False
         self._t0 = time.time()
@@ -277,6 +278,7 @@ class CallSession:
         self._tts_chars += len(text)
         self._barge.clear()
         self._speaking = True
+        self.gate.bot_speaking = True
         player = asyncio.create_task(self._play(text, lang, emotion if self.s.emotion_on else None))
         barge = asyncio.create_task(self._barge.wait())
         try:
@@ -292,6 +294,7 @@ class CallSession:
         finally:
             barge.cancel()
             self._speaking = False
+            self.gate.bot_speaking = False
 
     async def _play(self, text: str, lang: str, emotion: str | None = None) -> None:
         loop = asyncio.get_running_loop()
@@ -315,9 +318,14 @@ class CallSession:
     # --------------------------------------------------------------- pumps
     async def _pump_audio(self) -> None:
         try:
+            last_report = 0.0
+            loop = asyncio.get_running_loop()
             async for pcm in self.transport.frames():
                 self._stt_bytes += len(pcm)
                 await self.stt.feed(self.gate.process(pcm))
+                if self.gate.enabled and loop.time() - last_report >= 1.0:
+                    last_report = loop.time()
+                    await self._notify("levels", json.dumps(self.gate.stats()))
         finally:
             await self._events.put(("hangup", ""))
 
@@ -382,6 +390,7 @@ class CallSession:
             usage={
                 "tts_chars": self._tts_chars,
                 "gated_frames": self.gate.muted_frames,
+                "gate": self.gate.stats() if self.gate.enabled else None,
                 "stt_seconds": round(stt_s, 1),
                 "est_cost_inr": round(self._tts_chars * RS_PER_TTS_CHAR.get(self.s.tts_model, 3.0 / 1000) + stt_s / 60 * RS_PER_STT_MINUTE, 2),
             },
