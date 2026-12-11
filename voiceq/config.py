@@ -30,7 +30,8 @@ class Settings:
     sample_rate: int = 8000  # Exotel default: 16-bit PCM, 8 kHz, mono
     primary_gate: bool = False  # mute speech far quieter than the caller (TV, people nearby)
     gate_ratio: float = 0.35  # 0.35 = about 9 dB quieter than the caller; higher mutes more
-    filler_after_s: float = 0.7  # say 'जी,' / 'अच्छा,' if the reply takes longer than this; 0 = off
+    stream_reply: bool = True  # start speaking Claude's line before the rest of its answer arrives
+    wait_for_hello_s: float = 2.5  # wait this long for the customer's "hello" before greeting; 0 = greet at once
     max_turns: int = 14  # customer turns before we wrap up politely
     silence_timeout_s: float = 9.0
     max_call_s: int = 300  # hard cap: a sales call runs ~3-4 min
@@ -68,7 +69,8 @@ class Settings:
             agent_gender=os.getenv("VOICEQ_AGENT_GENDER", cls.agent_gender),
             default_language=os.getenv("VOICEQ_DEFAULT_LANGUAGE", cls.default_language),
             sample_rate=int(os.getenv("VOICEQ_SAMPLE_RATE", cls.sample_rate)),
-            filler_after_s=float(os.getenv("VOICEQ_FILLER_AFTER_S", cls.filler_after_s)),
+            stream_reply=os.getenv("VOICEQ_STREAM_REPLY", "on").lower() not in ("off", "0", "false"),
+            wait_for_hello_s=float(os.getenv("VOICEQ_WAIT_FOR_HELLO_S", cls.wait_for_hello_s)),
             max_turns=int(os.getenv("VOICEQ_MAX_TURNS", cls.max_turns)),
             silence_timeout_s=float(os.getenv("VOICEQ_SILENCE_TIMEOUT_S", cls.silence_timeout_s)),
             max_call_s=int(os.getenv("VOICEQ_MAX_CALL_S", cls.max_call_s)),

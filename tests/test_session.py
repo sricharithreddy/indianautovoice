@@ -153,37 +153,55 @@ async def test_sink_failure_does_not_crash_the_call(settings, lead):
     assert result.outcome == Outcome.NO_RESPONSE
 
 
-def test_strip_leading_ack():
-    from voiceq.session import strip_leading_ack
+def test_stop_words():
+    from voiceq.session import is_stop_word
 
-    assert strip_leading_ack("जी, आप कब आएँगे?", "अच्छा,") == "आप कब आएँगे?"
-    assert strip_leading_ack("ठीक है। कौन सा model?", "जी,") == "कौन सा model?"
-    assert strip_leading_ack("जीप चाहिए?", "जी,") == "जीप चाहिए?"  # not a word boundary
-    assert strip_leading_ack("जी", "जी,") == "जी"  # never empty
-    assert strip_leading_ack("Okay, which model?", "Right,") == "which model?"
+    for t in ("रुको।", "Wait.", "hold on", "नहीं।", "हेलो?", "एक मिनट"):
+        assert is_stop_word(t), t
+    for t in ("हाँ।", "ठीक है", "मुझे creta चाहिए"):
+        assert not is_stop_word(t), t
 
 
-async def test_slow_reply_gets_a_filler_first_without_double_ack(settings, lead):
-    class Delayed(FakeLLM):
-        async def respond(self, system, history):
-            await asyncio.sleep(1.0)
-            return await super().respond(system, history)
-
-    llm = Delayed([say("जी, कब तक लेना है?", wants_car="yes"), say("धन्यवाद", end=True, wants_car="no")])
-    s, tr, stt, tts, sink = make(settings, lead, llm)
+async def test_short_stop_word_interrupts_the_bot(settings, lead):
+    s, tr, stt, tts, sink = make(settings, lead, FakeLLM([say("धन्यवाद", end=True, wants_car="no")]), tts=FakeTTS(seconds=3.0))
 
     async def cust():
-        await tts.spoken_q.get()  # greeting
-        await asyncio.sleep(0.25)
-        stt.push("transcript", "haan")
-        filler = await tts.spoken_q.get()
-        reply = await tts.spoken_q.get()
-        await asyncio.sleep(0.25)
-        stt.push("transcript", "nahi lena")
-        return filler, reply
+        await tts.spoken_q.get()
+        await asyncio.sleep(0.5)
+        stt.push("transcript", "रुको।")
 
     c = asyncio.create_task(cust())
     await asyncio.wait_for(s.run(), 15)
-    filler, reply = await c
-    assert filler in CallSession.FILLERS["hi-IN"]
-    assert reply == "कब तक लेना है?"
+    await c
+    assert tr.clears >= 1
+
+
+async def test_streamed_line_is_spoken_once(settings, lead):
+    llm = FakeLLM([say("कब तक लेना है?", wants_car="yes"), say("धन्यवाद", end=True, wants_car="no")])
+    s, tr, stt, tts, sink = make(settings, lead, llm)
+    c = asyncio.create_task(customer(stt, tts, ["haan", "nahi lena"]))
+    await asyncio.wait_for(s.run(), 15)
+    await c
+    lines = [t for t, _ in tts.spoken]
+    assert lines.count("कब तक लेना है?") == 1
+
+
+async def test_waits_for_hello_before_greeting(settings, lead):
+    settings = settings.__class__(**{**settings.__dict__, "wait_for_hello_s": 2.0})
+    s, tr, stt, tts, sink = make(settings, lead, FakeLLM([say("धन्यवाद", end=True, wants_car="no")]))
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+
+    async def cust():
+        await asyncio.sleep(0.4)
+        stt.push("transcript", "हेलो?")
+        await tts.spoken_q.get()
+        greeted = loop.time() - t0
+        await asyncio.sleep(0.25)
+        stt.push("transcript", "nahi chahiye")
+        return greeted
+
+    c = asyncio.create_task(cust())
+    await asyncio.wait_for(s.run(), 15)
+    greeted = await c
+    assert 0.35 < greeted < 1.5  # greeted right after the hello, not before it and not after the full wait

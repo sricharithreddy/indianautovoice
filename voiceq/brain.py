@@ -101,13 +101,14 @@ class Brain:
         return line
 
     # -- each customer turn ---------------------------------------------------------
-    async def handle(self, customer_text: str) -> Turn:
+    async def handle(self, customer_text: str, on_say=None) -> Turn:
+        """on_say(say, lang, emotion), if given, is called as soon as the LLM's line is ready to speak."""
         text = customer_text.strip()
         self.customer_turns += 1
         self.transcript.append({"role": "customer", "text": text})
         self.history.append({"role": "user", "content": text})
 
-        turn = await self._ask_llm(text)
+        turn = await self._ask_llm(text, on_say)
         if turn is None:
             turn = self._ask_rules(text)
 
@@ -127,7 +128,7 @@ class Brain:
         self.transcript.append({"role": "bot", "text": turn.say})
         return turn
 
-    async def _ask_llm(self, text: str) -> Turn | None:
+    async def _ask_llm(self, text: str, on_say=None) -> Turn | None:
         if self.llm is None:
             self.last_llm_error = "ANTHROPIC_API_KEY is not set"
             return None
@@ -135,7 +136,29 @@ class Brain:
             return None
         try:
             sys_prompt = system_prompt(self.lead, self.slots, self.customer_turns, self.max_turns, self.gender)
-            out = await asyncio.wait_for(self.llm.respond(sys_prompt, self.history), self.llm_timeout_s)
+            relay = None
+            if on_say is not None:
+
+                def relay(early: dict) -> None:
+                    lang = early.get("lang")
+                    lang = lang if lang in SUPPORTED_LANGS else self.lang
+                    emo = str(early.get("emotion", "warm")).lower()
+                    emo = emo if emo in EMOTIONS else "warm"
+                    say = early["say"].strip()[:320]
+                    early_said.update(say=say, lang=lang, emotion=emo)
+                    on_say(say, lang, emo)
+
+            early_said: dict = {}
+            call = self.llm.respond(sys_prompt, self.history, relay) if relay else self.llm.respond(sys_prompt, self.history)
+            try:
+                out = await asyncio.wait_for(call, self.llm_timeout_s)
+            except Exception:
+                if early_said:  # the line is already being spoken; keep it, lose only this turn's facts
+                    self._llm_failures += 1
+                    self.lang = early_said["lang"]
+                    self._last_used_llm = True
+                    return Turn(early_said["say"], False, self.lang, True, early_said["emotion"])
+                raise
             say = str(out.get("say", "")).strip()
             if not say:
                 raise ValueError("empty say")
@@ -147,6 +170,8 @@ class Brain:
             self.last_llm_error = None
             self._last_used_llm = True
             emo = str(out.get("emotion", "warm")).lower()
+            if early_said:  # keep exactly what is already playing
+                return Turn(early_said["say"], bool(out.get("end_call")), self.lang, True, early_said["emotion"])
             return Turn(say[:320], bool(out.get("end_call")), self.lang, True, emo if emo in EMOTIONS else "warm")
         except Exception as e:  # timeout, API error, bad payload: all handled the same way
             self._llm_failures += 1

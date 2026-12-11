@@ -244,6 +244,12 @@ class CachedTTS:
             tmp.write_bytes(bytes(buf))
             tmp.replace(p)
 
+    async def prefetch(self, text: str, language: str = "hi-IN", rate: int | None = None, emotion: str | None = None) -> None:
+        """Synthesise into the cache now, so speaking it later starts instantly."""
+        if not self._path(text, language, rate, emotion).exists():
+            async for _ in self.synth(text, language, rate, emotion):
+                pass
+
     async def prewarm(self, language: str = "hi-IN", rate: int | None = None) -> None:
         fn = getattr(self._inner, "prewarm", None)
         if fn:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-import random
+import re
 import contextlib
 import logging
 import time
@@ -63,7 +63,6 @@ class CallSession:
         self._barge = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self._tts_chars = 0
-        self._last_filler: str | None = None
         self.gate = PrimarySpeakerGate(settings.gate_ratio, settings.primary_gate)
         self._stt_bytes = 0
         self._crashed = False
@@ -95,7 +94,16 @@ class CallSession:
         await self.stt.start(self.lead.language)
         self._tasks = [asyncio.create_task(self._pump_audio()), asyncio.create_task(self._pump_stt())]
 
-        await self._speak(self.brain.open())
+        greeting = self.brain.open()
+        prep = None
+        if hasattr(self.tts, "prefetch"):
+            rate = getattr(self.transport, "out_rate", self.s.sample_rate)
+            prep = asyncio.create_task(self.tts.prefetch(greeting, self.brain.lang, rate))
+        await self._wait_for_hello()
+        if prep is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(prep, 4.0)
+        await self._speak(greeting)
         silences = 0
         while True:
             text = await self._listen()
@@ -109,40 +117,59 @@ class CallSession:
                 await self._speak(self.brain.reprompt())
                 continue
             silences = 0
-            turn = await self._think(text)
+            turn = await self._think_and_speak(text)
             if not turn.used_llm and self.brain.last_llm_error:
                 await self._notify("sys", f"CLAUDE NOT ANSWERING ({self.brain.last_llm_error}); using basic keyword rules")
-            await self._speak(turn.say, turn.lang, turn.emotion)
             if turn.end_call:
                 return
 
-    # Short acknowledgements a person makes while working out what to say. Played only when the reply is slow,
-    # so the line never goes dead; never the same one twice in a row.
-    FILLERS = {
-        "hi-IN": ["जी,", "अच्छा,", "हम्म,", "जी जी,", "अच्छा अच्छा,", "ओके,"],
-        "en-IN": ["Right,", "Okay,", "Hmm,", "Got it,"],
-    }
+    async def _think_and_speak(self, text: str):
+        """Get the reply and speak it. The first line starts playing as soon as Claude has written it,
+        while the rest of its answer (the extracted facts) is still streaming in."""
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        early: dict = {}
 
-    async def _think(self, text: str):
-        """Get the reply; if it is slow, say a natural 'जी,' / 'अच्छा,' first, like a person thinking."""
-        t0 = asyncio.get_running_loop().time()
-        task = asyncio.create_task(self.brain.handle(text))
-        lang = getattr(self.brain, "lang", self.lead.language)
-        options = self.FILLERS.get(lang)
-        filler = None
-        if self.s.filler_after_s > 0 and options:
-            done, _ = await asyncio.wait({task}, timeout=self.s.filler_after_s)
-            if not done:
-                choices = [f for f in options if f != self._last_filler] or options
-                filler = random.choice(choices)
-                self._last_filler = filler
-                await self._speak(filler, lang, "warm")
-        turn = await task
-        took = asyncio.get_running_loop().time() - t0
-        await self._notify("sys", f"(reply took {took:.1f}s{' via Claude' if turn.used_llm else ''})")
-        if filler:
-            turn.say = strip_leading_ack(turn.say, filler)
+        def on_say(say: str, lang: str, emotion: str) -> None:
+            early["say"], early["at"] = say, loop.time() - t0
+            early["task"] = asyncio.create_task(self._speak(say, lang, emotion))
+
+        turn = await self.brain.handle(text, on_say if self.s.stream_reply else None)
+        took = loop.time() - t0
+        if "task" in early:
+            await self._notify("sys", f"(started speaking after {early['at']:.1f}s; full answer {took:.1f}s)")
+            await early["task"]
+            if turn.say != early["say"]:  # a safety rule replaced the line (e.g. do-not-call): say it too
+                await self._speak(turn.say, turn.lang, turn.emotion)
+        else:
+            await self._notify("sys", f"(reply took {took:.1f}s{' via Claude' if turn.used_llm else ''})")
+            await self._speak(turn.say, turn.lang, turn.emotion)
         return turn
+
+    async def _wait_for_hello(self) -> None:
+        """On a real call the person who picks up says "हेलो?" first; a human caller answers that instead of
+        talking over it. Wait briefly for it (the greeting audio is prepared meanwhile), then greet."""
+        limit = self.s.wait_for_hello_s
+        if limit <= 0:
+            return
+        loop = asyncio.get_running_loop()
+        end = loop.time() + limit
+        heard_start = False
+        while True:
+            left = end - loop.time()
+            if left <= 0:
+                return
+            try:
+                kind, _ = await asyncio.wait_for(self._events.get(), timeout=left)
+            except asyncio.TimeoutError:
+                return
+            if kind in ("transcript", "hangup"):
+                if kind == "hangup":
+                    await self._events.put(("hangup", ""))
+                return
+            if kind == "speech_start" and not heard_start:
+                heard_start = True
+                end = max(end, loop.time() + 1.5)  # let them finish their hello
 
     async def _listen(self) -> str | None:
         """Next thing the customer said. '' = silence timeout, None = line closed."""
@@ -231,7 +258,11 @@ class CallSession:
             return kind == "speech_start"
         if mode == "transcript":
             # Noise rarely produces words. Require a real utterance: 2+ words, or one longer word.
-            return kind == "transcript" and (len(text.split()) >= 2 or len(text.strip()) >= 5)
+            if kind != "transcript":
+                return False
+            if is_stop_word(text):  # "रुको", "wait", "नहीं", "हेलो": a person stops talking at once
+                return True
+            return len(text.split()) >= 2 or len(text.strip()) >= 5
         return False
 
     # --------------------------------------------------------------- result
@@ -264,19 +295,13 @@ class CallSession:
         )
 
 
-_ACKS = ("जी", "अच्छा", "हम्म", "ओके", "ठीक है", "समझ गई", "समझ गया", "right", "okay", "ok", "hmm", "got it", "sure")
+_STOP = {
+    "रुको", "रुकिए", "रुकिये", "एक मिनट", "एक सेकंड", "सुनो", "सुनिए", "अरे", "नहीं", "हेलो", "हैलो", "हलो",
+    "wait", "stop", "hold on", "sorry", "excuse me", "no", "hello", "listen", "one minute",
+}
 
 
-def strip_leading_ack(say: str, filler: str) -> str:
-    """After a filler, drop the reply's own opening acknowledgement ('जी,' then 'जी, ...' sounds robotic)."""
-    s = say.lstrip()
-    low = s.lower()
-    for ack in sorted(_ACKS, key=len, reverse=True):
-        if low.startswith(ack):
-            rest = s[len(ack):]
-            if not rest or rest[0] in " ,।.!?-":
-                rest = rest.lstrip(" ,।.!?-")
-                if rest:
-                    return rest
-            break
-    return say
+def is_stop_word(text: str) -> bool:
+    t = re.sub(r"[।.,!?\-]", " ", text.lower()).split()
+    joined = " ".join(t)
+    return joined in _STOP or (len(t) <= 3 and any(w in _STOP for w in t[:1])) or " ".join(t[:2]) in _STOP

@@ -11,6 +11,7 @@ from voiceq.script import Lead
 def settings(tmp_path):
     return Settings(
         silence_timeout_s=0.6,
+        wait_for_hello_s=0.0,
         max_call_s=20,
         results_dir=str(tmp_path / "results"),
         cache_dir=str(tmp_path / "cache"),
@@ -29,18 +30,20 @@ class FakeLLM:
         self.outputs = list(outputs)
         self.calls = 0
 
-    async def respond(self, system, history):
+    async def respond(self, system, history, on_say=None):
         self.calls += 1
         out = self.outputs.pop(0)
         if isinstance(out, Exception):
             raise out
         if callable(out):
             return await out()
+        if on_say is not None and isinstance(out, dict) and out.get("say"):
+            on_say({"say": out["say"], "emotion": out.get("emotion", "warm"), "lang": out.get("lang", "hi-IN")})
         return out
 
 
 class SlowLLM:
-    async def respond(self, system, history):
+    async def respond(self, system, history, on_say=None):
         await asyncio.sleep(10)
 
 
