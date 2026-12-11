@@ -68,6 +68,33 @@ async def test_silence_twice_is_no_response(settings, lead):
     assert len(tts.spoken) == 2  # greeting + one "can you hear me?"
 
 
+async def test_background_noise_does_not_cut_the_bot_off(settings, lead):
+    llm = FakeLLM([])
+    tts = FakeTTS(seconds=1.5)
+    s, tr, stt, _, sink = make(settings, lead, llm, tts=tts)
+
+    async def noise():
+        await tts.spoken_q.get()
+        await asyncio.sleep(0.3)
+        stt.push("speech_start")  # traffic / fan / cough: sound detected, but no words
+        await asyncio.sleep(0.2)
+        stt.push("speech_start")
+
+    t = asyncio.create_task(noise())
+    await asyncio.wait_for(s.run(), 15)
+    await t
+    assert tr.clears == 0
+    assert sum(len(p) for p in tr.sent) >= 1.5 * 16000 * 0.9  # the whole greeting was played
+
+
+async def test_short_grunt_does_not_interrupt_but_a_sentence_does(settings, lead):
+    s, tr, stt, tts, sink = make(settings, lead, FakeLLM([]), tts=FakeTTS(seconds=1.5))
+    assert not s._is_interruption("transcript", "hmm")
+    assert s._is_interruption("transcript", "nahi chahiye")
+    assert s._is_interruption("transcript", "bilkul")
+    assert not s._is_interruption("speech_start", "")
+
+
 async def test_barge_in_clears_audio_and_keeps_listening(settings, lead):
     llm = FakeLLM([say("धन्यवाद", end=True, wants_car="no")])
     tts = FakeTTS(seconds=3.0)  # long greeting so there is something to interrupt

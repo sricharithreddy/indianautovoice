@@ -30,6 +30,11 @@ class Settings:
     max_turns: int = 7  # customer turns before we wrap up politely
     silence_timeout_s: float = 7.0
     max_call_s: int = 150  # hard cap: a qualifying call should be ~1-2 min
+    # What may interrupt the bot while it speaks:
+    #   "transcript": only recognised words (ignores traffic, fans, coughs). Default.
+    #   "vad": any detected sound (fastest cut-off, but noisy rooms keep cutting the bot off)
+    #   "off": never; the bot always finishes its sentence
+    barge_in: str = "transcript"
     default_dealer: str = "Autoprism dealership"
 
     # --- Autoprism integration --------------------------------------------
@@ -59,6 +64,7 @@ class Settings:
             max_turns=int(os.getenv("VOICEQ_MAX_TURNS", cls.max_turns)),
             silence_timeout_s=float(os.getenv("VOICEQ_SILENCE_TIMEOUT_S", cls.silence_timeout_s)),
             max_call_s=int(os.getenv("VOICEQ_MAX_CALL_S", cls.max_call_s)),
+            barge_in=os.getenv("VOICEQ_BARGE_IN", cls.barge_in).lower(),
             default_dealer=os.getenv("VOICEQ_DEFAULT_DEALER", cls.default_dealer),
             webhook_url=_opt("AUTOPRISM_WEBHOOK_URL"),
             webhook_token=_opt("AUTOPRISM_WEBHOOK_TOKEN"),

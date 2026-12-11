@@ -175,9 +175,18 @@ class CallSession:
 
     async def _pump_stt(self) -> None:
         async for kind, text in self.stt.events():
-            if kind == "speech_start" and self._speaking:
+            if self._speaking and self._is_interruption(kind, text):
                 self._barge.set()
             await self._events.put((kind, text))
+
+    def _is_interruption(self, kind: str, text: str) -> bool:
+        mode = self.s.barge_in
+        if mode == "vad":
+            return kind == "speech_start"
+        if mode == "transcript":
+            # Noise rarely produces words. Require a real utterance: 2+ words, or one longer word.
+            return kind == "transcript" and (len(text.split()) >= 2 or len(text.strip()) >= 5)
+        return False
 
     # --------------------------------------------------------------- result
     def _build_result(self) -> CallResult:
