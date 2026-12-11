@@ -21,7 +21,7 @@ from .speech import STT, TTS
 log = logging.getLogger("voiceq.session")
 
 # Sarvam pay-as-you-go list prices, Rs. Used only for the per-call estimate in the result.
-RS_PER_TTS_CHAR = 3.0 / 1000
+RS_PER_TTS_CHAR = {"bulbul:v4-flash": 2.0 / 1000, "bulbul:v3": 3.0 / 1000}  # Sarvam pay-as-you-go list prices
 RS_PER_STT_MINUTE = 0.49
 LEAD_SECONDS_AHEAD = 0.6  # how far ahead of real time we let audio run before pacing
 
@@ -323,7 +323,7 @@ class CallSession:
                 "tts_chars": self._tts_chars,
                 "gated_frames": self.gate.muted_frames,
                 "stt_seconds": round(stt_s, 1),
-                "est_cost_inr": round(self._tts_chars * RS_PER_TTS_CHAR + stt_s / 60 * RS_PER_STT_MINUTE, 2),
+                "est_cost_inr": round(self._tts_chars * RS_PER_TTS_CHAR.get(self.s.tts_model, 3.0 / 1000) + stt_s / 60 * RS_PER_STT_MINUTE, 2),
             },
         )
 
